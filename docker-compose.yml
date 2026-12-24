@@ -1,0 +1,105 @@
+name: medilink-platform
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: medilink-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-medilink}
+      POSTGRES_USER: ${POSTGRES_USER:-medilink}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_dev_only}
+      TZ: Africa/Casablanca
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - medilink_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-medilink} -d ${POSTGRES_DB:-medilink}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: medilink-cache
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6380}:6379"
+    volumes:
+      - medilink_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: medilink-smtp
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_SMTP_PORT:-1026}:1025"
+      - "${MAILPIT_UI_PORT:-8026}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    container_name: medilink-turn
+    restart: unless-stopped
+    ports:
+      - "${COTURN_PORT:-3479}:3478/tcp"
+      - "${COTURN_PORT:-3479}:3478/udp"
+    volumes:
+      - ./infra/coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: medilink-api
+    restart: unless-stopped
+    profiles: ["full"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-demo}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-medilink}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-medilink}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_dev_only}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_MAIL_HOST: mailpit
+      SPRING_MAIL_PORT: 1025
+      MEDILINK_JWT_SECRET: ${MEDILINK_JWT_SECRET:-dev-only-medilink-ensa-safi-jwt-signing-key-replace-in-prod-2026}
+      MEDILINK_EHR_ENCRYPTION_KEY: ${MEDILINK_EHR_ENCRYPTION_KEY:-MedilinkDevAes256Key32BytesSafi!}
+      MEDILINK_STORAGE_DIR: /var/medilink/storage
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    volumes:
+      - medilink_storage:/var/medilink/storage
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: medilink-web
+    restart: unless-stopped
+    profiles: ["full"]
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+
+volumes:
+  medilink_pgdata:
+  medilink_redisdata:
+  medilink_storage:

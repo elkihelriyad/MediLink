@@ -1,0 +1,10 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500">
+  <rect x="7" y="7" width="486" height="486" rx="110" fill="#ffffff" stroke="#b8cae8" stroke-width="14"/>
+  <g transform="translate(75 75) scale(0.7)">
+  <g id="arm">
+    <path fill="#101E39" d="M192.9 21.9H307.1C307.1 99.355 284 175 234 230L192.9 230Z"/>
+    <path fill="#174EC0" d="M2.5 211.9C184.69 211.9 307.1 145.13 307.1 21.9C307.1 176.81 224.38 326.1 2.5 326.1Z"/>
+  </g>
+  <use xlink:href="#arm" transform="rotate(180 250 250)"/>
+  </g>
+</svg>

@@ -1,0 +1,16 @@
+spring:
+  datasource:
+    url: ${TEST_DATASOURCE_URL:jdbc:postgresql://localhost:5433/medilink_test}
+    username: ${TEST_DATASOURCE_USERNAME:medilink}
+    password: ${TEST_DATASOURCE_PASSWORD:change_me_local_dev_only}
+    hikari:
+      maximum-pool-size: 60
+      minimum-idle: 10
+  flyway:
+    clean-disabled: false
+
+medilink:
+  demo:
+    seed-enabled: false
+  ehr:
+    storage-dir: ./target/test-storage

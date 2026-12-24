@@ -1,0 +1,69 @@
+# Byte-compiled / Java / Maven
+target/
+*.class
+*.jar
+!backend/.mvn/wrapper/maven-wrapper.jar
+*.war
+*.ear
+*.log
+hs_err_pid*
+replay_pid*
+.mvn/timing.properties
+
+# Node / Frontend / Playwright / Vitest
+node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/coverage/
+frontend/playwright-report/
+frontend/test-results/
+*.local
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+backend/.env
+frontend/.env
+
+# Local runtime storage & uploads
+uploads/
+storage/
+data/
+*.db
+*.sqlite
+
+# IDEs & OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# LaTeX build intermediates (keep .tex and final .pdf)
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.out
+*.synctex.gz
+*.toc
+rapport/*.log
+
+# Outils locaux et documents de travail
+.impeccable/
+.hallmark/
+.gemini/
+.claude/
+.cursor/
+GEMINI.md
+PRODUCT.md
+PROGRESS.md
+PROJECT_CONTEXT.md
+references/
+
+*.tsbuildinfo

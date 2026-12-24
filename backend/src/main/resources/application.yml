@@ -1,0 +1,80 @@
+server:
+  port: ${BACKEND_PORT:8080}
+  error:
+    include-message: always
+    include-binding-errors: always
+
+spring:
+  application:
+    name: medilink-backend
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:demo}
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/medilink}
+    username: ${SPRING_DATASOURCE_USERNAME:medilink}
+    password: ${SPRING_DATASOURCE_PASSWORD:change_me_local_dev_only}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 30
+      minimum-idle: 5
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: Africa/Casablanca
+        format_sql: false
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+  data:
+    redis:
+      repositories:
+        enabled: false
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6380}
+      timeout: 2000ms
+  mail:
+    host: ${SPRING_MAIL_HOST:localhost}
+    port: ${SPRING_MAIL_PORT:1026}
+    properties:
+      mail.smtp.auth: false
+      mail.smtp.starttls.enable: false
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 12MB
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when_authorized
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+
+medilink:
+  security:
+    jwt-secret: ${MEDILINK_JWT_SECRET:dev-only-medilink-ensa-safi-jwt-signing-key-replace-in-prod-2026}
+    access-token-minutes: 30
+    refresh-token-days: 7
+    ehr-encryption-key: ${MEDILINK_EHR_ENCRYPTION_KEY:MedilinkDevAes256Key32BytesSafi!}
+    allowed-origins: ${MEDILINK_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173}
+  booking:
+    lock-minutes: ${MEDILINK_BOOKING_LOCK_MINUTES:5}
+    waitlist-offer-minutes: ${MEDILINK_WAITLIST_OFFER_MINUTES:10}
+  ehr:
+    emergency-access-hours: ${MEDILINK_EMERGENCY_ACCESS_HOURS:4}
+    storage-dir: ${MEDILINK_STORAGE_DIR:./storage/medical-documents}
+  demo:
+    seed-enabled: false
