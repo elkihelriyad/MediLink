@@ -206,7 +206,7 @@ public class AdminAndAnalyticsService {
             memberships = membershipRepository.findByClinicIdAndActiveTrue(target);
         }
 
-        // Strictement aucune donnee clinique dans ce tableau (GUIDE.md 13-Administration & RG2)
+        // Strictement aucune donnee clinique dans ce tableau (RG2)
         return memberships.stream().map(cm -> {
             UserAccount u = cm.getUser();
             Optional<DoctorProfile> doc = doctorRepository.findByUserId(u.getId());

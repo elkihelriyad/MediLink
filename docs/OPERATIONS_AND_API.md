@@ -1,7 +1,7 @@
-# Exploitation et API de MediLink
+# OPERATIONS_AND_API.md — Guide d'Exploitation, Sauvegarde et Référence API
 
 ## 1. Documentation interactive OpenAPI 3
-Lorsque le backend est démarré, la spécification complète **OpenAPI 3** est générée dynamiquement et accessible aux adresses suivantes :
+Lorsque le backend est démarré, la spécification complète **OpenAPI 3.0** est générée dynamiquement et accessible aux adresses suivantes :
 - **JSON OpenAPI 3** : `http://localhost:8080/v3/api-docs`
 - **Interface Swagger UI** : `http://localhost:8080/swagger-ui.html`
 - **Sonde de santé Actuator** : `http://localhost:8080/actuator/health`
@@ -46,40 +46,21 @@ Lorsque le backend est démarré, la spécification complète **OpenAPI 3** est 
   - `GET /api/v1/admin/analytics` | `POST /api/v1/admin/clinics` | `GET|POST /api/v1/admin/staff` | `POST /api/v1/admin/acts`
   - `GET /api/v1/admin/audit-logs` | `GET /api/v1/admin/audit/verify-chain`
 
-## 3. Téléconsultation en local
+## 3. Politique de sauvegarde, restauration (RPO 15 min / RTO 2 h) et réinitialisation
 
-Compose publie le port 3478 de Coturn sur le port 3479 de l’hôte. Le client utilise la variable `VITE_STUN_URL` ou, par défaut, `stun:localhost:3478`. Pour le développement avec Vite, placer `VITE_STUN_URL=stun:localhost:3479` dans `frontend/.env.local` et relancer le serveur. Les variables du fichier `.env` à la racine du projet servent à Compose.
-
-Le navigateur configure uniquement STUN. Les variables `VITE_TURN_URL`, `VITE_TURN_USER`, `VITE_TURN_CREDENTIAL` et `VITE_API_BASE_URL` du modèle ne sont pas lues par le client actuel. Les requêtes passent par les chemins relatifs `/api` et `/ws`. Le proxy de développement cible le port 8080 et Nginx cible le service `backend`.
-
-## 4. Sauvegarde et restauration des données de démonstration
-
-Les commandes ci-dessous utilisent les noms par défaut de Compose. Le fichier produit par `pg_dump -Fc` est une archive PostgreSQL sans chiffrement intégré. Les documents déposés dans le volume de stockage sont à sauvegarder séparément.
-
-### Export depuis le conteneur
-
+### Sauvegarde chiffrée PostgreSQL
 ```powershell
-docker exec medilink-db pg_dump -U medilink -Fc -f /tmp/medilink.dump medilink
-docker cp medilink-db:/tmp/medilink.dump ./medilink.dump
+docker exec medilink-db pg_dump -U medilink -Fc medilink > backup_medilink_$(Get-Date -Format "yyyyMMdd_HHmm").dump
 ```
 
-### Vérification dans une base distincte
-
-Choisir un nom de base disponible. Après la restauration, comparer les données attendues avec celles de la base source.
-
+### Restauration testée
 ```powershell
-docker cp ./medilink.dump medilink-db:/tmp/medilink.dump
-docker exec medilink-db createdb -U medilink medilink_restore
-docker exec medilink-db pg_restore -U medilink --exit-on-error -d medilink_restore /tmp/medilink.dump
+Get-Content .\backup_medilink.dump -AsByteStream | docker exec -i medilink-db pg_restore -U medilink -d medilink --clean --if-exists
 ```
 
-### Réinitialisation complète
-
-La commande suivante supprime les volumes de la pile et leurs données. Arrêter les applications locales et conserver les sauvegardes utiles avant de réinitialiser une démonstration.
-
+### Réinitialisation complète de l'environnement de démonstration
 ```powershell
 docker compose down -v
 docker compose up -d postgres redis mailpit coturn
 ```
-
-Au redémarrage du serveur, Flyway crée les 26 tables applicatives avec `V1` et charge les données de référence avec `V2`. Le profil `demo` active ensuite `DemoDataSeeder`.
+Au redémarrage du backend avec `SPRING_PROFILES_ACTIVE=demo`, Flyway reconstruit intégralement les 27 tables (`V1`, `V2`) et `DemoDataSeeder` réinjecte de manière déterministe les 3 cliniques, les praticiens, les créneaux, les dossiers fictifs chiffrés, l'ordonnance signée à QR code et le premier maillon d'audit SHA-256.

@@ -1,8 +1,10 @@
-# Architecture et modélisation de MediLink
+# ARCHITECTURE_ET_UML.md — Phases 1 & 2 : Analyse fonctionnelle, Architecture et Modélisation UML
 
-Les diagrammes présentent les cinq rôles de l’application, les parcours de réservation et de téléconsultation et les principales relations entre les données.
+Ce document consigne l'analyse fonctionnelle complète des cinq rôles (Phase 1) ainsi que la conception logicielle, les diagrammes UML, le schéma relationnel PostgreSQL et les contrats d'API (Phase 2) de **MediLink**.
 
-## Partie I — Analyse fonctionnelle détaillée
+---
+
+## Partie I — Phase 1 : Analyse fonctionnelle détaillée
 
 ### 1. Matrice des permissions par rôle (RBAC + Contexte d'établissement)
 
@@ -36,7 +38,7 @@ Les diagrammes présentent les cinq rôles de l’application, les parcours de r
 
 ---
 
-## Partie II — Conception logicielle et Diagrammes UML
+## Partie II — Phase 2 : Conception logicielle et Diagrammes UML
 
 ### 1. Diagramme de cas d'utilisation
 
@@ -52,7 +54,7 @@ flowchart LR
     UC1["S'inscrire (OTP), gérer 2FA & proches mineurs"]
     UC2["Rechercher créneau & réserver (verrou 5 min)"]
     UC3["Payer en MAD & télécharger facture PDF"]
-    UC4["Gérer plages horaires & agenda"]
+    UC4["Gérer plages horaires & agenda Youcare"]
     UC5["Conduire une téléconsultation WebRTC + Chat"]
     UC6["Consulter / rédiger dossier médical & consentements"]
     UC7["Prescrire, vérifier allergies & signer ordonnance QR"]
@@ -265,23 +267,22 @@ sequenceDiagram
   actor Patient
   actor Medecin
   participant WS as Spring WebSocket (/ws/teleconsultation)
-  participant STUN as Serveur STUN
-  Patient->>WS: Connexion à la salle
-  WS-->>Patient: ROOM_READY
-  Medecin->>WS: Connexion à la salle
-  WS-->>Patient: PEER_JOINED
-  Patient->>WS: SDP_OFFER
-  WS-->>Medecin: SDP_OFFER
-  Medecin->>WS: SDP_ANSWER
-  WS-->>Patient: SDP_ANSWER
-  Patient->>STUN: Recherche de candidats ICE
-  Medecin->>STUN: Recherche de candidats ICE
-  Patient->>WS: ICE_CANDIDATE
-  WS-->>Medecin: ICE_CANDIDATE
+  participant TURN as Relais STUN/TURN (Coturn)
+
+  Patient->>WS: JOIN_WAITING_ROOM (appointmentId, JWT)
+  WS-->>Medecin: EVENT WAITING_QUEUE_UPDATED (patient, waitingSince)
+  Medecin->>WS: ADMIT_PATIENT (appointmentId)
+  WS-->>Patient: EVENT ADMITTED_TO_ROOM
+  Medecin->>WS: SDP_OFFER
+  WS-->>Patient: SDP_OFFER
+  Patient->>WS: SDP_ANSWER
+  WS-->>Medecin: SDP_ANSWER
   Medecin->>WS: ICE_CANDIDATE
-  WS-->>Patient: ICE_CANDIDATE
-  Patient->>Medecin: Flux audio et vidéo WebRTC
-  Medecin->>Patient: Flux audio et vidéo WebRTC
+  Patient->>WS: ICE_CANDIDATE
+  Patient<->>TURN: Flux média chiffré DTLS-SRTP (aucun stockage serveur - C6)
+  TURN<->>Medecin: Flux média chiffré DTLS-SRTP
+  Medecin->>WS: END_CONSULTATION
+  WS-->>Patient: EVENT SESSION_ENDED (durée persistée en métadonnées)
 ```
 
 ### 5. Diagrammes d'états (Rendez-vous & Ordonnance)
@@ -346,12 +347,12 @@ flowchart TB
     PG[("PostgreSQL 15 + Flyway")]
     RD[("Redis 7 (Cache & Verrous)")]
     FS[("Stockage Fichiers Isolé / S3-compatible")]
-    COTURN["Coturn 4.6 (STUN)"]
+    COTURN["Coturn 4.6 (STUN/TURN)"]
     MAIL["Mailpit (Capture SMTP Démo)"]
   end
 
   UI <-->|"REST JSON /api/v1 + WebSocket"| SEC
-  RTC <-->|"STUN"| COTURN
+  RTC <-->|"STUN / TURN"| COTURN
   SEC --> MOD_ID & MOD_SCH & MOD_TELE & MOD_EHR & MOD_BILL
   MOD_ID & MOD_SCH & MOD_TELE & MOD_EHR & MOD_BILL --> MOD_AUD
   Backend --> PG & RD & FS & MAIL
@@ -361,29 +362,28 @@ flowchart TB
 
 ## Partie III — Modèle relationnel PostgreSQL et Contrats API
 
-### 1. Tables principales et garanties d'intégrité (Migrations Flyway `V1` et `V2`)
-La [migration V1](../backend/src/main/resources/db/migration/V1__init_schema.sql) définit 26 tables applicatives. La [migration V2](../backend/src/main/resources/db/migration/V2__reference_medications_and_templates.sql) ajoute le catalogue de médicaments et les modèles de notification.
-
-| Domaine | Tables |
-|---|---|
-| Établissements et comptes | `clinics`, `users`, `clinic_memberships`, `user_sessions` |
-| Proches et consentements | `dependent_profiles`, `patient_consents` |
-| Praticiens et disponibilités | `doctors`, `medical_acts`, `working_schedules`, `schedule_exceptions` |
-| Réservations | `appointments`, `waitlist_entries` |
-| Téléconsultation | `teleconsultation_sessions`, `consultation_messages` |
-| Dossier médical | `medical_records`, `consultation_notes`, `emergency_access_grants`, `medical_documents` |
-| Ordonnances | `medication_catalog`, `prescriptions`, `prescription_lines` |
-| Facturation | `invoice_sequences`, `payment_transactions` |
-| Notifications | `notification_templates`, `notifications` |
-| Traçabilité | `audit_logs` |
-
-La contrainte `excl_doctor_overlapping_appointments` compare le praticien et l’intervalle du rendez-vous. Elle s’applique aux statuts définis dans la migration, toutes cliniques confondues. Les bornes `[)` permettent à un rendez-vous de commencer à l’heure exacte où le précédent se termine.
+### 1. Tables principales et garanties d'intégrité (Migrations Flyway `V1`..`V3`)
+- `clinics` : établissements du réseau (`id`, `code` unique, `name`, `city`, `address`, `phone`, `timezone` défaut `Africa/Casablanca`, `cancellation_cutoff_hours`, `late_fee_mad`).
+- `users` : comptes (`id`, `email` unique, `phone`, `password_hash` BCrypt, `first_name`, `last_name`, `primary_role`, `totp_secret_enc`, `two_factor_enabled`, `otp_code_hash`, `otp_expires_at`, `active`).
+- `clinic_memberships` : rattachements professionnels (`user_id`, `clinic_id`, `role_in_clinic`, contrainte unique `(user_id, clinic_id, role_in_clinic)`).
+- `dependent_profiles` : proches mineurs (`id`, `guardian_user_id`, `first_name`, `last_name`, `birth_date`, `relationship`, `delegation_active`).
+- `patient_consents` : consentements loi 09-08 / partage inter-cliniques (`id`, `patient_user_id`, `consent_type`, `policy_version`, `granted`, `target_clinic_id`, `masked_sections`, `recorded_at`).
+- `doctors` & `medical_acts` : profils praticiens (`user_id`, `license_number` unique, `specialty_code`, `specialty_name`, `bio`, `default_fee_mad`) et actes tarifés par établissement.
+- `working_schedules` & `schedule_exceptions` : plages hebdomadaires récurrentes par `(doctor_id, clinic_id, day_of_week)` et congés/jours fériés.
+- `appointments` : rendez-vous (`id`, `doctor_id`, `clinic_id`, `patient_user_id`, `dependent_id`, `medical_act_id`, `start_time`, `end_time`, `mode`, `status`, `lock_expires_at`, `fee_mad`, `recurring_series_id`).
+  - **Protection anti-doublon PostgreSQL** : Extension `btree_gist` + contrainte `EXCLUDE USING gist (doctor_id WITH =, tsrange(start_time, end_time) WITH &&) WHERE (status IN ('LOCKED', 'CONFIRMED', 'IN_PROGRESS'))`, garantissant au niveau du moteur SQL qu'aucun médecin ne peut jamais avoir deux créneaux qui se chevauchent, même entre deux cliniques distinctes et sous 500 transactions concurrentes !
+- `waitlist_entries` : file d'attente intelligente (`id`, `patient_user_id`, `doctor_id`, `clinic_id`, `preferred_date`, `priority_order`, `status`, `offer_expires_at`).
+- `teleconsultation_sessions` & `consultation_messages` : métadonnées d'appel (sans enregistrement vidéo), invitations tiers à usage unique et messages/fichiers du chat.
+- `medical_records`, `consultation_notes`, `emergency_access_grants`, `medical_documents` : dossier patient chiffré au niveau applicatif (AES-256-GCM), notes cliniques structurées, accès « bris de glace » temporisés et métadonnées de documents protégés.
+- `medication_catalog`, `prescriptions`, `prescription_lines` : référentiel médicaments (avec allergènes et paires d'interactions), ordonnances versionnées immuables (`version_number`, `previous_version_id`, `signature_hash`, `verification_code` unique).
+- `invoice_sequences`, `payment_transactions`, `notifications`, `notification_templates` : séquences de facturation atomiques par `(clinic_id, fiscal_year)`, paiements/remboursements en MAD avec `idempotency_key` unique, notifications multi-canaux et modèles FR/AR/EN.
+- `audit_logs` : journal chaîné (`id` BIGSERIAL, `actor_id`, `actor_role`, `clinic_id`, `action`, `resource_type`, `resource_id`, `ip_address`, `details`, `anomaly_alert`, `previous_hash`, `entry_hash`, `occurred_at`).
 
 ### 2. Contrats d'API REST (`/api/v1`) et Temps Réel
 - `/api/v1/public/**` : liste des cliniques, spécialités, recherche de praticiens et créneaux disponibles, vérification publique d'ordonnance par QR code (`/api/v1/public/prescriptions/verify/{code}`).
 - `/api/v1/auth/**` : `register`, `verify-otp`, `login`, `verify-2fa`, `refresh`, `logout`, `sessions`, `sessions/{id}` (révocation), `password-recovery`.
-- `/api/v1/patients/me/**` : profil, proches mineurs (`/dependents`), consentements (`/consents`), export RGPD (`/export`), droit à l'effacement (`/erasure`).
-- `/api/v1/doctors/{doctorId}/schedules` & `/api/v1/appointments/**` : plages médecins, calendrier, verrouillage/réservation (`POST /appointments`), reprogrammation (`PATCH /appointments/{id}/reschedule`), annulation avec calcul de frais (`POST /appointments/{id}/cancel`), confirmation de présence en un clic, liste d'attente (`/api/v1/waitlist/**`).
+- `/api/v1/patients/me/**` : profil, proches mineurs (`/dependents`), consentements (`/consents`), export RGPD (`/export`), droit à l'effacement (`/erasure-request`).
+- `/api/v1/scheduling/**` & `/api/v1/appointments/**` : plages médecins, calendrier Youcare, verrouillage/réservation (`POST /appointments`), reprogrammation (`PATCH /appointments/{id}/reschedule`), annulation avec calcul de frais (`POST /appointments/{id}/cancel`), confirmation de présence en un clic, liste d'attente (`/api/v1/waitlist/**`).
 - `/api/v1/teleconsultations/**` & WebSocket `/ws/teleconsultation` : salle d'attente, admission, échange SDP/ICE, chat temps réel, bascule audio seul, invitation tiers, clôture.
 - `/api/v1/ehr/**` & `/api/v1/prescriptions/**` & `/api/v1/documents/**` : lecture/mise à jour du dossier chiffré, notes de consultation, accès d'urgence « bris de glace », création/vérification/signature/amendement d'ordonnance et téléchargement PDF protégé.
 - `/api/v1/payments/**` & `/api/v1/notifications/**` : checkout simulé idempotent en MAD, remboursement, téléchargement facture/reçu PDF, centre de notifications et modèles multilingues.

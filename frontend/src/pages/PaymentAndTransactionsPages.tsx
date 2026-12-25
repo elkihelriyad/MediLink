@@ -25,22 +25,74 @@ export function PaymentCheckoutPage() {
   const { user } = useAuthStore();
 
   const [appointment, setAppointment] = useState<AppointmentDto | null>(null);
-  const [scenario, setScenario] = useState<'APPROVE' | 'INSUFFICIENT_FUNDS' | 'NETWORK_DECLINE'>(
-    'APPROVE'
-  );
+  const [quote, setQuote] = useState<{
+    grossAmountMad: number;
+    discountAmountMad: number;
+    netAmountMad: number;
+    insuranceConventionRate: number;
+    currency: string;
+    lockExpiresAt: string | null;
+  } | null>(null);
   const [holderName, setHolderName] = useState(
     user ? `${user.firstName} ${user.lastName}` : ''
   );
+  const [cardNumber, setCardNumber] = useState('4242 4242 4242 4242');
+  const [cardExpiry, setCardExpiry] = useState('12/28');
+  const [cardCvc, setCardCvc] = useState('123');
+  const [scenario, setScenario] = useState<'APPROVE' | 'INSUFFICIENT_FUNDS' | 'NETWORK_TIMEOUT'>('APPROVE');
+  const [checkoutStep, setCheckoutStep] = useState<'CARD' | 'THREE_DS'>('CARD');
+  const [threeDsCode, setThreeDsCode] = useState('');
+  const [attemptNumber, setAttemptNumber] = useState(1);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
   const [completedTx, setCompletedTx] = useState<PaymentTransactionDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const digitsOnly = cardNumber.replace(/\D/g, '');
+  const maskedLast4 = digitsOnly.length >= 4 ? digitsOnly.slice(-4) : '4242';
+
+  function selectTestCard(preset: 'APPROVE' | 'INSUFFICIENT_FUNDS' | 'NETWORK_TIMEOUT') {
+    setScenario(preset);
+    setError(null);
+    if (preset === 'APPROVE') {
+      setCardNumber('4242 4242 4242 4242');
+    } else if (preset === 'INSUFFICIENT_FUNDS') {
+      setCardNumber('4000 0000 0000 0002');
+    } else {
+      setCardNumber('4000 0000 0000 0099');
+    }
+    setCardExpiry('12/28');
+    setCardCvc('123');
+  }
+
+  function handleCardNumberChange(val: string) {
+    const clean = val.replace(/\D/g, '').slice(0, 16);
+    const formatted = clean.replace(/(\d{4})(?=\d)/g, '$1 ');
+    setCardNumber(formatted);
+    if (clean.endsWith('0002')) setScenario('INSUFFICIENT_FUNDS');
+    else if (clean.endsWith('0099')) setScenario('NETWORK_TIMEOUT');
+    else setScenario('APPROVE');
+  }
+
+  function handleExpiryChange(val: string) {
+    const clean = val.replace(/\D/g, '').slice(0, 4);
+    if (clean.length >= 3) {
+      setCardExpiry(`${clean.slice(0, 2)}/${clean.slice(2)}`);
+    } else {
+      setCardExpiry(clean);
+    }
+  }
+
   useEffect(() => {
-    apiRequest<AppointmentDto[]>('/api/v1/appointments')
-      .then((list) => {
+    if (!appointmentId) return;
+    Promise.all([
+      apiRequest<AppointmentDto[]>('/api/v1/appointments'),
+      apiRequest<any>(`/api/v1/payments/quote/${appointmentId}`).catch(() => null),
+    ])
+      .then(([list, q]) => {
         const found = list.find((a) => a.id === appointmentId) || null;
         setAppointment(found);
+        if (q) setQuote(q);
       })
       .catch((err) => setError(err.message));
   }, [appointmentId]);
@@ -63,15 +115,36 @@ export function PaymentCheckoutPage() {
     return () => window.clearInterval(timer);
   }, [appointment]);
 
+  function handleCardContinue(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (digitsOnly.length < 16) {
+      setError('Veuillez saisir un numéro de carte de test à 16 chiffres.');
+      return;
+    }
+    if (!/^\d{2}\/\d{2}$/.test(cardExpiry)) {
+      setError('Date d’expiration invalide (format MM/AA).');
+      return;
+    }
+    if (cardCvc.replace(/\D/g, '').length < 3) {
+      setError('Code de sécurité CVC invalide (3 chiffres).');
+      return;
+    }
+    setThreeDsCode('');
+    setCheckoutStep('THREE_DS');
+  }
+
   async function handleCheckout(e: React.FormEvent) {
     e.preventDefault();
     if (!appointment) return;
+    if (threeDsCode.trim() !== '123456') {
+      setError('Code 3D Secure invalide. Pour cette démo, saisissez 123456.');
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
-      const idemKey = `checkout-${appointment.id}-${scenario}-${
-        scenario === 'APPROVE' ? 'final' : Date.now()
-      }`;
+      const idemKey = `checkout-${appointment.id}-${appointment.scheduleVersion || 1}-a${attemptNumber}`;
       const tx = await apiRequest<PaymentTransactionDto>('/api/v1/payments/checkout', {
         method: 'POST',
         body: JSON.stringify({
@@ -79,22 +152,25 @@ export function PaymentCheckoutPage() {
           idempotencyKey: idemKey,
           simulationScenario: scenario,
           holderDisplayName: holderName,
-          maskedTestLast4: scenario === 'APPROVE' ? '4242' : '0002',
+          maskedTestLast4: maskedLast4,
         }),
       });
       if (tx.status === 'PAID') {
         setCompletedTx(tx);
       } else {
-        setError(tx.failureReason || 'Le paiement simulé a été refusé.');
+        setAttemptNumber((n) => n + 1);
+        setCheckoutStep('CARD');
+        setError(tx.failureReason || 'Le paiement a été refusé.');
       }
     } catch (err: any) {
+      setAttemptNumber((n) => n + 1);
+      setCheckoutStep('CARD');
       setError(err.message || 'Erreur lors du traitement du règlement.');
     } finally {
       setSubmitting(false);
     }
   }
 
-  // ECRAN 11, CONFIRMATION DE PAIEMENT & RECU PDF (GUIDE.md 11-Confirmation-Paiement)
   if (completedTx) {
     return (
       <WorkspaceLayout
@@ -139,7 +215,9 @@ export function PaymentCheckoutPage() {
             </div>
             <div className="py-2.5 flex items-center justify-between">
               <dt className="text-muted">Mode</dt>
-              <dd className="text-muted">Simulation (carte de test •••• 4242)</dd>
+              <dd className="text-muted">
+                Passerelle test (carte •••• {completedTx.cardLast4Masked || '4242'})
+              </dd>
             </div>
           </dl>
 
@@ -178,7 +256,6 @@ export function PaymentCheckoutPage() {
     );
   }
 
-  // ECRAN 10, CHECKOUT DEUX COLONNES INSPIRE DE STRIPE EN MAD (GUIDE.md 10-Paiement)
   return (
     <WorkspaceLayout
       title="Règlement de la consultation"
@@ -197,13 +274,29 @@ export function PaymentCheckoutPage() {
             <div>
               <p className="text-xs font-semibold text-cobalt">{appointment.clinicName}</p>
               <p className="mt-2 font-display text-4xl font-bold text-ink tabular-nums">
-                {formatMad(appointment.feeMad)}
+                {formatMad(quote?.netAmountMad ?? appointment.netPayableMad ?? appointment.feeMad)}
               </p>
               <p className="mt-1 text-xs text-muted">
-                Tarif conventionné en dirhams marocains
+                Net à payer en dirhams marocains
               </p>
 
               <dl className="mt-7 space-y-3 border-t border-rule pt-5 text-sm">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-muted">Tarif brut de l’acte</dt>
+                  <dd className="text-ink tabular-nums">
+                    {formatMad(quote?.grossAmountMad ?? appointment.feeMad)}
+                  </dd>
+                </div>
+                {(quote?.discountAmountMad ?? appointment.discountAmountMad ?? 0) > 0 && (
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-muted">
+                      Convention déclarée ({quote?.insuranceConventionRate ?? 0} %)
+                    </dt>
+                    <dd className="text-status-ok font-medium tabular-nums">
+                      -{formatMad(quote?.discountAmountMad ?? appointment.discountAmountMad ?? 0)}
+                    </dd>
+                  </div>
+                )}
                 <div className="flex justify-between gap-2">
                   <dt className="text-muted">Praticien</dt>
                   <dd className="font-semibold text-ink text-right">{appointment.doctorName}</dd>
@@ -242,123 +335,215 @@ export function PaymentCheckoutPage() {
           </div>
 
           {/* Right Checkout Column */}
-          <form onSubmit={handleCheckout} className="lg:col-span-7 p-7 sm:p-9 space-y-5">
-            <div className="rounded-control border border-cobalt/30 bg-mist p-3.5 text-xs text-ink">
-              <p className="font-bold text-cobalt">
-                Mode démonstration, Prestataire de paiement simulé
-              </p>
-              <p className="mt-0.5 text-muted">
-                Aucune donnée bancaire réelle (numéro PAN ou cryptogramme CVC) n’est collectée ni stockée, et aucun prélèvement réel n’est effectué.
-              </p>
-            </div>
-
-            {error && (
-              <div
-                role="alert"
-                className="rounded-control border border-status-danger bg-status-danger-bg p-3.5 text-xs text-status-danger flex items-start gap-2"
-              >
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                <span>{error}</span>
+          {checkoutStep === 'CARD' ? (
+            <form onSubmit={handleCardContinue} className="lg:col-span-7 p-7 sm:p-9 space-y-5">
+              <div className="rounded-control border border-cobalt/30 bg-mist p-3.5 text-xs text-ink">
+                <p className="font-bold text-cobalt">
+                  Passerelle de test CMI / Stripe-ready — Aucun débit réel
+                </p>
+                <p className="mt-0.5 text-muted">
+                  Utilisez une carte fictive ci-dessous : le numéro complet et le CVC ne quittent jamais votre navigateur.
+                </p>
               </div>
-            )}
 
-            <div>
-              <label htmlFor="pay-holder" className="block text-xs font-medium text-muted mb-1">
-                Nom du titulaire sur le reçu
-              </label>
-              <input
-                id="pay-holder"
-                type="text"
-                required
-                value={holderName}
-                onChange={(e) => setHolderName(e.target.value)}
-                className="h-11 w-full rounded-control border border-rule px-3.5 text-sm text-ink"
-              />
-            </div>
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-muted">Cartes de démonstration rapide</p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => selectTestCard('APPROVE')}
+                    className={`rounded-control border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      scenario === 'APPROVE'
+                        ? 'border-status-ok bg-status-ok-bg text-status-ok'
+                        : 'border-rule bg-paper text-ink hover:bg-mist'
+                    }`}
+                  >
+                    •••• 4242 — Acceptée
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectTestCard('INSUFFICIENT_FUNDS')}
+                    className={`rounded-control border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      scenario === 'INSUFFICIENT_FUNDS'
+                        ? 'border-status-danger bg-status-danger-bg text-status-danger'
+                        : 'border-rule bg-paper text-ink hover:bg-mist'
+                    }`}
+                  >
+                    •••• 0002 — Refusée
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectTestCard('NETWORK_TIMEOUT')}
+                    className={`rounded-control border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      scenario === 'NETWORK_TIMEOUT'
+                        ? 'border-cobalt bg-mist text-cobalt'
+                        : 'border-rule bg-paper text-ink hover:bg-mist'
+                    }`}
+                  >
+                    •••• 0099 — Timeout
+                  </button>
+                </div>
+              </div>
 
-            <fieldset className="space-y-2">
-              <legend className="text-xs font-medium text-muted mb-1">
-                Scénario de transaction simulée à exécuter
-              </legend>
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-control border border-status-danger bg-status-danger-bg p-3.5 text-xs text-status-danger flex items-start gap-2"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+              )}
 
-              <label
-                className={`flex items-center justify-between rounded-control border p-3.5 text-sm cursor-pointer ${
-                  scenario === 'APPROVE'
-                    ? 'border-cobalt bg-mist/60 font-medium'
-                    : 'border-rule'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
+              <div>
+                <label htmlFor="pay-holder" className="block text-xs font-medium text-muted mb-1">
+                  Nom du titulaire de la carte
+                </label>
+                <input
+                  id="pay-holder"
+                  type="text"
+                  required
+                  value={holderName}
+                  onChange={(e) => setHolderName(e.target.value)}
+                  className="h-11 w-full rounded-control border border-rule px-3.5 text-sm text-ink"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="pay-card" className="block text-xs font-medium text-muted mb-1">
+                  Numéro de carte de test
+                </label>
+                <input
+                  id="pay-card"
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  value={cardNumber}
+                  onChange={(e) => handleCardNumberChange(e.target.value)}
+                  placeholder="4242 4242 4242 4242"
+                  className="h-11 w-full rounded-control border border-rule px-3.5 font-mono text-sm tracking-wider text-ink"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="pay-expiry" className="block text-xs font-medium text-muted mb-1">
+                    Expiration (MM/AA)
+                  </label>
                   <input
-                    type="radio"
-                    name="scenario"
-                    checked={scenario === 'APPROVE'}
-                    onChange={() => setScenario('APPROVE')}
+                    id="pay-expiry"
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={cardExpiry}
+                    onChange={(e) => handleExpiryChange(e.target.value)}
+                    placeholder="12/28"
+                    className="h-11 w-full rounded-control border border-rule px-3.5 font-mono text-sm text-ink"
                   />
-                  <span>Carte de démonstration acceptée (•••• 4242)</span>
-                </span>
-                <span className="text-xs text-status-ok font-semibold">Succès</span>
-              </label>
-
-              <label
-                className={`flex items-center justify-between rounded-control border p-3.5 text-sm cursor-pointer ${
-                  scenario === 'INSUFFICIENT_FUNDS'
-                    ? 'border-cobalt bg-mist/60 font-medium'
-                    : 'border-rule'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
+                </div>
+                <div>
+                  <label htmlFor="pay-cvc" className="block text-xs font-medium text-muted mb-1">
+                    Code CVC
+                  </label>
                   <input
-                    type="radio"
-                    name="scenario"
-                    checked={scenario === 'INSUFFICIENT_FUNDS'}
-                    onChange={() => setScenario('INSUFFICIENT_FUNDS')}
+                    id="pay-cvc"
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    required
+                    value={cardCvc}
+                    onChange={(e) => setCardCvc(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="123"
+                    className="h-11 w-full rounded-control border border-rule px-3.5 font-mono text-sm text-ink"
                   />
-                  <span>Simuler un refus émetteur (provision insuffisante)</span>
-                </span>
-                <span className="text-xs text-status-danger font-semibold">Échec</span>
-              </label>
+                </div>
+              </div>
 
-              <label
-                className={`flex items-center justify-between rounded-control border p-3.5 text-sm cursor-pointer ${
-                  scenario === 'NETWORK_DECLINE'
-                    ? 'border-cobalt bg-mist/60 font-medium'
-                    : 'border-rule'
-                }`}
+              <button
+                type="submit"
+                disabled={remainingSeconds === 0}
+                className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-control bg-night text-sm font-semibold text-paper transition-colors duration-150 hover:bg-cobalt disabled:opacity-55"
               >
-                <span className="flex items-center gap-2.5">
-                  <input
-                    type="radio"
-                    name="scenario"
-                    checked={scenario === 'NETWORK_DECLINE'}
-                    onChange={() => setScenario('NETWORK_DECLINE')}
-                  />
-                  <span>Simuler une coupure réseau bancaire</span>
+                <Lock className="h-4 w-4" />
+                <span>
+                  Continuer vers 3D Secure —{' '}
+                  {formatMad(quote?.netAmountMad ?? appointment.netPayableMad ?? appointment.feeMad)}
                 </span>
-                <span className="text-xs text-status-warn font-semibold">Timeout</span>
-              </label>
-            </fieldset>
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleCheckout} className="lg:col-span-7 p-7 sm:p-9 space-y-5">
+              <div className="rounded-control border border-rule bg-mist p-4 space-y-1">
+                <p className="text-xs font-bold text-ink">
+                  Vérification 3D Secure (banque de démonstration)
+                </p>
+                <p className="text-xs text-muted">
+                  Carte <span className="font-mono text-ink">•••• {maskedLast4}</span> — Montant :{' '}
+                  <strong className="text-ink">
+                    {formatMad(quote?.netAmountMad ?? appointment.netPayableMad ?? appointment.feeMad)}
+                  </strong>
+                </p>
+              </div>
 
-            <button
-              type="submit"
-              disabled={submitting || remainingSeconds === 0}
-              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-control bg-night text-sm font-semibold text-paper transition-colors duration-150 hover:bg-cobalt disabled:opacity-55"
-            >
-              <Lock className="h-4 w-4" />
-              <span>
-                {submitting
-                  ? 'Traitement idempotent en cours…'
-                  : `Payer ${formatMad(appointment.feeMad)} (simulation)`}
-              </span>
-            </button>
-          </form>
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-control border border-status-danger bg-status-danger-bg p-3.5 text-xs text-status-danger flex items-start gap-2"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="pay-3ds" className="block text-xs font-medium text-muted mb-1">
+                  Code de confirmation 3D Secure (code test : <span className="font-mono font-bold text-ink">123456</span>)
+                </label>
+                <input
+                  id="pay-3ds"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoFocus
+                  required
+                  value={threeDsCode}
+                  onChange={(e) => setThreeDsCode(e.target.value.replace(/\D/g, ''))}
+                  placeholder="123456"
+                  className="h-12 w-full rounded-control border border-rule px-4 text-center font-mono text-xl tracking-widest text-ink"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitting || remainingSeconds === 0 || threeDsCode.length !== 6}
+                className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-control bg-night text-sm font-semibold text-paper transition-colors duration-150 hover:bg-cobalt disabled:opacity-55"
+              >
+                <Lock className="h-4 w-4" />
+                <span>
+                  {submitting
+                    ? 'Autorisation bancaire en cours…'
+                    : `Valider et payer ${formatMad(quote?.netAmountMad ?? appointment.netPayableMad ?? appointment.feeMad)}`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCheckoutStep('CARD');
+                  setError(null);
+                }}
+                className="w-full text-center text-xs text-muted hover:text-ink"
+              >
+                Modifier la carte de test
+              </button>
+            </form>
+          )}
         </div>
       )}
     </WorkspaceLayout>
   );
 }
 
-// ECRAN 12, HISTORIQUE DES TRANSACTIONS & FACTURES (GUIDE.md 12-Transactions)
 export function TransactionsPage() {
   const { user } = useAuthStore();
   const [transactions, setTransactions] = useState<PaymentTransactionDto[]>([]);

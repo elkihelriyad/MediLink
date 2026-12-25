@@ -45,6 +45,21 @@ public class TeleconsultationController {
         return teleconsultationService.getOrInitSession(actor, appointmentId, http.getRemoteAddr());
     }
 
+    @PostMapping("/{appointmentId}/join-waiting-room")
+    public Map<String, Object> joinWaitingRoom(
+            @AuthenticationPrincipal AuthenticatedUser actor,
+            @PathVariable UUID appointmentId,
+            HttpServletRequest http) {
+        return teleconsultationService.joinWaitingRoom(actor, appointmentId, http.getRemoteAddr());
+    }
+
+    @PostMapping("/{appointmentId}/leave-waiting-room")
+    public Map<String, Object> leaveWaitingRoom(
+            @AuthenticationPrincipal AuthenticatedUser actor,
+            @PathVariable UUID appointmentId) {
+        return teleconsultationService.leaveWaitingRoom(actor, appointmentId);
+    }
+
     @PostMapping("/{appointmentId}/start")
     public Map<String, Object> startCall(
             @AuthenticationPrincipal AuthenticatedUser actor,

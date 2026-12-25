@@ -396,21 +396,30 @@ public class SchedulingAndBookingService {
 
         LocalDateTime oldStart = appt.getStartTime();
         LocalDateTime oldEnd = appt.getEndTime();
+        Clinic oldClinic = appt.getClinic();
+        Clinic targetClinic = oldClinic;
         if (req.clinicId() != null) {
-            Clinic targetClinic = clinicRepository.findById(req.clinicId())
+            targetClinic = clinicRepository.findById(req.clinicId())
                     .orElseThrow(() -> ApiException.notFound("Établissement introuvable."));
             appt.setClinic(targetClinic);
+            appt.setTimezoneId(targetClinic.getTimezone());
         }
         appt.setStartTime(req.newStartTime());
         appt.setEndTime(req.newEndTime());
+        // Report : incrementer la version, invalider l'ancien lien de confirmation et reinitialiser la presence
+        appt.setScheduleVersion(appt.getScheduleVersion() + 1);
+        appt.setPatientConfirmedAttendance(false);
+        appt.setAttendanceConfirmToken(UUID.randomUUID().toString().replace("-", ""));
         appt.setUpdatedAt(Instant.now());
         appointmentRepository.saveAndFlush(appt);
 
-        offerFreedSlotToWaitlist(appt.getDoctor(), appt.getClinic(), oldStart, oldEnd);
+        // B4/B5 : la place liberee revient a la liste d'attente de l'ANCIENNE clinique
+        offerFreedSlotToWaitlist(appt.getDoctor(), oldClinic, oldStart, oldEnd);
 
         auditService.record(actor, appt.getClinic().getId(), appt.getPatient().getId(),
                 "APPOINTMENT_RESCHEDULED", "APPOINTMENT", appt.getId().toString(), ipAddress,
-                "Déplacement de " + oldStart + " vers " + req.newStartTime(), false);
+                "Déplacement de " + oldStart + " (" + oldClinic.getCode() + ") vers "
+                        + req.newStartTime() + " (" + targetClinic.getCode() + ", v" + appt.getScheduleVersion() + ")", false);
 
         return toAppointmentDto(appt);
     }
@@ -455,11 +464,31 @@ public class SchedulingAndBookingService {
     @Transactional
     public Map<String, Object> confirmAttendanceOneClick(String token) {
         Appointment appt = appointmentRepository.findByAttendanceConfirmToken(token)
-                .orElseThrow(() -> ApiException.notFound("Jeton de confirmation introuvable."));
-        appt.setPatientConfirmedAttendance(true);
-        appt.setUpdatedAt(Instant.now());
-        appointmentRepository.save(appt);
-        return Map.of("confirmed", true, "appointmentId", appt.getId(), "startTime", appt.getStartTime().toString());
+                .orElseThrow(() -> ApiException.notFound("Jeton de confirmation invalide ou remplacé."));
+        if (appt.getStatus() == AppointmentStatus.CANCELLED
+                || appt.getStatus() == AppointmentStatus.EXPIRED
+                || appt.getStatus() == AppointmentStatus.COMPLETED) {
+            throw ApiException.conflict("APPOINTMENT_NOT_CONFIRMABLE",
+                    "Ce rendez-vous est annulé, expiré ou déjà terminé.");
+        }
+        LocalDateTime nowInClinic = LocalDateTime.now(ZoneId.of(appt.getTimezoneId()));
+        if (nowInClinic.isAfter(appt.getEndTime())) {
+            throw ApiException.conflict("APPOINTMENT_PAST",
+                    "Impossible de confirmer un rendez-vous déjà passé.");
+        }
+        boolean already = appt.isPatientConfirmedAttendance();
+        if (!already) {
+            appt.setPatientConfirmedAttendance(true);
+            appt.setUpdatedAt(Instant.now());
+            appointmentRepository.save(appt);
+        }
+        return Map.of(
+                "confirmed", true,
+                "alreadyConfirmed", already,
+                "appointmentId", appt.getId(),
+                "startTime", appt.getStartTime().toString(),
+                "timezoneId", appt.getTimezoneId()
+        );
     }
 
     @Transactional
@@ -804,6 +833,18 @@ public class SchedulingAndBookingService {
         m.put("status", a.getStatus().name());
         m.put("lockExpiresAt", a.getLockExpiresAt() != null ? a.getLockExpiresAt().toString() : null);
         m.put("feeMad", a.getFeeMad());
+        BigDecimal netMad = a.getFeeMad();
+        if (a.getInsuranceDeclared() != null && !a.getInsuranceDeclared().isBlank()
+                && a.getMedicalAct() != null
+                && a.getMedicalAct().getInsuranceConventionRate().signum() > 0) {
+            BigDecimal rate = a.getMedicalAct().getInsuranceConventionRate();
+            BigDecimal discount = a.getFeeMad().multiply(rate).divide(new BigDecimal("100"), 2, java.math.RoundingMode.HALF_UP);
+            netMad = a.getFeeMad().subtract(discount).max(BigDecimal.ZERO);
+        }
+        m.put("netPayableMad", netMad);
+        m.put("discountAmountMad", a.getFeeMad().subtract(netMad).max(BigDecimal.ZERO));
+        m.put("timezoneId", a.getTimezoneId());
+        m.put("scheduleVersion", a.getScheduleVersion());
         m.put("cancellationFeeMad", a.getCancellationFeeMad());
         m.put("insuranceDeclared", a.getInsuranceDeclared());
         m.put("patientConfirmedAttendance", a.isPatientConfirmedAttendance());

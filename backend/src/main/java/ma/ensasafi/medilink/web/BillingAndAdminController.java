@@ -37,6 +37,13 @@ public class BillingAndAdminController {
         this.auditService = auditService;
     }
 
+    @GetMapping("/payments/quote/{appointmentId}")
+    public Map<String, Object> paymentQuote(
+            @AuthenticationPrincipal AuthenticatedUser actor,
+            @PathVariable UUID appointmentId) {
+        return billingService.getPaymentQuote(actor, appointmentId);
+    }
+
     @PostMapping("/payments/checkout")
     public Map<String, Object> checkout(
             @AuthenticationPrincipal AuthenticatedUser actor,
@@ -99,8 +106,10 @@ public class BillingAndAdminController {
     }
 
     @PostMapping("/appointments/{id}/send-reminder")
-    public Map<String, Object> sendReminder(@PathVariable UUID id) {
-        return billingService.triggerManualReminder(id);
+    public Map<String, Object> sendReminder(
+            @AuthenticationPrincipal AuthenticatedUser actor,
+            @PathVariable UUID id) {
+        return billingService.triggerManualReminder(actor, id);
     }
 
     @GetMapping("/admin/analytics")

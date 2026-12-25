@@ -56,6 +56,28 @@ export function DoctorDashboardPage() {
 
   useEffect(() => {
     loadDay();
+
+    const token = useAuthStore.getState().accessToken;
+    if (!token) return;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(
+      `${proto}//${window.location.host}/ws/teleconsultation?scope=doctor-queue&token=${encodeURIComponent(token)}`
+    );
+    ws.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === 'QUEUE_UPDATED') {
+          apiRequest<WaitingQueueItem[]>('/api/v1/teleconsultations/waiting-queue')
+            .then(setWaitingQueue)
+            .catch(() => {});
+        }
+      } catch {
+        // ignore malformed message
+      }
+    };
+    return () => {
+      ws.close();
+    };
   }, []);
 
   const todayPrefix = new Date().toISOString().slice(0, 10);
@@ -80,7 +102,6 @@ export function DoctorDashboardPage() {
         <DataStateView loading={loading} error={error} onRetry={loadDay} />
       ) : (
         <div className="grid gap-6 lg:grid-cols-12">
-          {/* FEUILLE DE ROUTE DU JOUR AVEC ETABLISSEMENT A COTE DE CHAQUE HEURE (GUIDE.md 04-Dashboard-Medecin) */}
           <section className="lg:col-span-8 rounded-card border border-rule bg-paper p-6">
             <div className="flex items-center justify-between gap-3 pb-4 border-b border-rule">
               <div>

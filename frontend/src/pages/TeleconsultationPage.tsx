@@ -41,6 +41,9 @@ export function TeleconsultationPage() {
 
   const [sessionInfo, setSessionInfo] = useState<any>(null);
   const [preCheckDone, setPreCheckDone] = useState(false);
+  const [waitingEnrolled, setWaitingEnrolled] = useState(false);
+  const [doctorReady, setDoctorReady] = useState(false);
+  const [sessionClosedReason, setSessionClosedReason] = useState<string | null>(null);
   const [networkLatencyMs, setNetworkLatencyMs] = useState<number | null>(null);
   const [networkThroughputKbps, setNetworkThroughputKbps] = useState<number | null>(null);
   const [devicesSummary, setDevicesSummary] = useState<string>('Détection des périphériques…');
@@ -124,14 +127,17 @@ export function TeleconsultationPage() {
     }
   }
 
-  // Live consultation duration counter
+  // Live consultation duration counter computed from effective doctor admission (C6)
   useEffect(() => {
-    if (!preCheckDone) return;
-    const timer = window.setInterval(() => {
-      setElapsedSeconds((s) => s + 1);
-    }, 1000);
+    if (!preCheckDone || !sessionInfo?.startedAt) return;
+    const startMs = new Date(sessionInfo.startedAt).getTime();
+    const tick = () => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [preCheckDone]);
+  }, [preCheckDone, sessionInfo?.startedAt]);
 
   // Attach local stream to PiP video element once room renders
   useEffect(() => {
@@ -156,11 +162,80 @@ export function TeleconsultationPage() {
     }
   }
 
+  async function joinWaitingRoomExplicitly() {
+    if (!appointmentId) return;
+    setError(null);
+    try {
+      const updated = await apiRequest<any>(
+        `/api/v1/teleconsultations/${appointmentId}/join-waiting-room`,
+        { method: 'POST' }
+      );
+      setSessionInfo(updated);
+      setWaitingEnrolled(true);
+      if (updated.status === 'LIVE') {
+        setDoctorReady(true);
+        return;
+      }
+      // Listen for explicit doctor admission without transmitting media
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(
+        `${proto}//${window.location.host}/ws/teleconsultation?scope=waiting&appointmentId=${appointmentId}&token=${encodeURIComponent(
+          accessToken || ''
+        )}`
+      );
+      wsRef.current = ws;
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === 'PATIENT_ADMITTED') {
+            setDoctorReady(true);
+            setSessionInfo((prev: any) => (prev ? { ...prev, status: 'LIVE' } : prev));
+          } else if (msg.type === 'SESSION_CLOSED') {
+            setSessionClosedReason(msg.reason || 'La consultation est terminée.');
+            cleanupMediaAndRtc();
+          }
+        } catch {
+          // ignore
+        }
+      };
+    } catch (err: any) {
+      setError(err.message || 'Impossible de rejoindre la salle d’attente.');
+    }
+  }
+
   async function enterLiveRoom() {
     if (!appointmentId) return;
     setError(null);
 
-    // Acquire local camera/mic gracefully (fall back to audio-only or silent stream if hardware absent)
+    if (user?.primaryRole === 'DOCTOR') {
+      try {
+        const started = await apiRequest<any>(`/api/v1/teleconsultations/${appointmentId}/start`, {
+          method: 'POST',
+        });
+        setSessionInfo(started);
+      } catch (err: any) {
+        // Never proceed to media signaling if doctor admission failed (P0)
+        setError(err.message || 'Impossible d’ouvrir la séance de téléconsultation.');
+        return;
+      }
+      if (sessionInfo?.patientUserId) {
+        apiRequest<MedicalRecordDto>(`/api/v1/ehr/patients/${sessionInfo.patientUserId}`)
+          .then(setEhrRecord)
+          .catch(() => {});
+      }
+    } else if (!guestToken && sessionInfo?.status !== 'LIVE' && !doctorReady) {
+      await joinWaitingRoomExplicitly();
+      return;
+    }
+
+    // Close waiting listener socket before opening the active media room socket
+    if (wsRef.current) {
+      wsRef.current.onclose = null;
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+
+    // Acquire local camera/mic gracefully (fall back to audio-only if hardware absent)
     try {
       if (navigator.mediaDevices?.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -184,17 +259,6 @@ export function TeleconsultationPage() {
       }
     }
 
-    if (user?.primaryRole === 'DOCTOR') {
-      await apiRequest(`/api/v1/teleconsultations/${appointmentId}/start`, {
-        method: 'POST',
-      }).catch(() => {});
-      if (sessionInfo?.patientUserId) {
-        apiRequest<MedicalRecordDto>(`/api/v1/ehr/patients/${sessionInfo.patientUserId}`)
-          .then(setEhrRecord)
-          .catch(() => {});
-      }
-    }
-
     setPreCheckDone(true);
     initWebRtcAndSignaling();
   }
@@ -203,10 +267,12 @@ export function TeleconsultationPage() {
     if (pcRef.current) {
       pcRef.current.close();
     }
-    const stunUrl = (import.meta as any).env?.VITE_STUN_URL || 'stun:localhost:3478';
-    const pc = new RTCPeerConnection({
-      iceServers: [{ urls: stunUrl }],
-    });
+    const defaultStun = (import.meta as any).env?.VITE_STUN_URL || 'stun:localhost:3479';
+    const iceServers: RTCIceServer[] =
+      Array.isArray(sessionInfo?.iceServers) && sessionInfo.iceServers.length > 0
+        ? sessionInfo.iceServers
+        : [{ urls: defaultStun }];
+    const pc = new RTCPeerConnection({ iceServers });
 
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((track) => {
@@ -324,6 +390,12 @@ export function TeleconsultationPage() {
             setIceState('disconnected');
             break;
           }
+
+          case 'SESSION_CLOSED': {
+            setSessionClosedReason(msg.reason || 'La consultation est terminée.');
+            cleanupMediaAndRtc();
+            break;
+          }
         }
       } catch {
         // Ignore malformed frame
@@ -332,9 +404,10 @@ export function TeleconsultationPage() {
 
     ws.onclose = () => {
       setWsConnected(false);
-      // Reconnexion automatique (Exigence C5) si la consultation est toujours ouverte
+      if (sessionClosedReason) return;
+      // Reconnexion automatique (Exigence C5) uniquement tant que la consultation reste active
       window.setTimeout(() => {
-        if (pcRef.current) {
+        if (pcRef.current && !sessionClosedReason) {
           initWebRtcAndSignaling();
         }
       }, 3000);
@@ -594,18 +667,49 @@ export function TeleconsultationPage() {
           </label>
 
           <p className="text-xs text-[var(--color-night-muted)]">
-            Confidentialité garantie (exigence C6) : aucun flux audio ou vidéo n’est enregistré par MediLink ; seules la durée et les métadonnées techniques sont journalisées.
+            Confidentialité garantie (exigence C6) : aucun flux audio ou vidéo n’est enregistré par MediLink ; seules la durée depuis l’admission et les métadonnées techniques sont journalisées.
           </p>
 
-          <button
-            type="button"
-            onClick={enterLiveRoom}
-            className="h-11 w-full rounded-control bg-cobalt text-sm font-semibold text-paper transition-colors duration-150 hover:bg-deep"
-          >
-            {user?.primaryRole === 'DOCTOR'
-              ? 'Ouvrir la consultation vidéo'
-              : 'Entrer dans la salle d’attente virtuelle'}
-          </button>
+          {sessionClosedReason || sessionInfo?.windowState === 'CLOSED' || sessionInfo?.status === 'ENDED' ? (
+            <div className="rounded-control border border-status-danger bg-status-danger-bg p-4 text-sm text-status-danger space-y-2">
+              <p className="font-semibold">
+                {sessionClosedReason || 'La fenêtre horaire de cette consultation est terminée.'}
+              </p>
+              <Link
+                to={user?.primaryRole === 'DOCTOR' ? '/agenda' : '/recherche'}
+                className="inline-block text-xs font-medium underline"
+              >
+                {user?.primaryRole === 'DOCTOR'
+                  ? 'Consulter mon agenda médical'
+                  : 'Réserver un nouveau créneau'}
+              </Link>
+            </div>
+          ) : sessionInfo?.windowState === 'TOO_EARLY' && user?.primaryRole === 'PATIENT' ? (
+            <div className="rounded-control bg-night p-4 text-sm text-[var(--color-night-muted)]">
+              Votre consultation ouvre à{' '}
+              <strong className="text-paper">{String(sessionInfo.scheduledStart).slice(11, 16)}</strong>{' '}
+              (heure de la clinique). Vous pouvez effectuer votre test local caméra et micro en attendant.
+            </div>
+          ) : waitingEnrolled && !doctorReady && user?.primaryRole === 'PATIENT' ? (
+            <div className="rounded-control bg-night p-4 text-sm text-paper space-y-1">
+              <p className="font-semibold">Le médecin est prévenu.</p>
+              <p className="text-xs text-[var(--color-night-muted)]">
+                Vous êtes dans la salle d’attente virtuelle. L’appel démarrera dès l’admission explicite du praticien.
+              </p>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={enterLiveRoom}
+              className="h-11 w-full rounded-control bg-cobalt text-sm font-semibold text-paper transition-colors duration-150 hover:bg-deep"
+            >
+              {user?.primaryRole === 'DOCTOR'
+                ? 'Ouvrir la consultation vidéo'
+                : doctorReady || sessionInfo?.status === 'LIVE'
+                ? 'Le médecin est prêt — Rejoindre la consultation'
+                : 'Entrer en salle d’attente'}
+            </button>
+          )}
         </div>
       </div>
     );
@@ -625,7 +729,6 @@ export function TeleconsultationPage() {
     : 'En attente du second participant';
 
   return (
-    /* ORGANISATION VISUELLE PRIORITAIRE : ZONE VIDEO BLEU NUIT + PANNEAU CLAIR DROIT (GUIDE.md 07-Teleconsultation) */
     <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-night text-paper grid lg:grid-cols-12">
       {/* LEFT / MAIN STAGE, BLEU NUIT #101E38 */}
       <div className="lg:col-span-8 flex flex-col justify-between p-4 sm:p-6 min-h-[540px]">

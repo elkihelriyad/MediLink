@@ -76,5 +76,11 @@ medilink:
   ehr:
     emergency-access-hours: ${MEDILINK_EMERGENCY_ACCESS_HOURS:4}
     storage-dir: ${MEDILINK_STORAGE_DIR:./storage/medical-documents}
+  webrtc:
+    stun-url: ${MEDILINK_STUN_URL:stun:localhost:3479}
+    turn-url: ${MEDILINK_TURN_URL:turn:localhost:3479}
+    turn-static-secret: ${MEDILINK_TURN_STATIC_SECRET:}
+    turn-username: ${MEDILINK_TURN_USER:medilinkwebrtc}
+    turn-credential: ${MEDILINK_TURN_CREDENTIAL:change_me_turn_demo_only}
   demo:
     seed-enabled: false

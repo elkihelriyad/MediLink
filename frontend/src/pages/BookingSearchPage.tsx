@@ -265,7 +265,8 @@ export function DoctorReservationPage() {
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
     if (tomorrow.getDay() === 0) tomorrow.setDate(tomorrow.getDate() + 1);
-    return tomorrow.toISOString().slice(0, 10);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}`;
   });
   const [mode, setMode] = useState<'IN_PERSON' | 'VIDEO'>('VIDEO');
   const [slots, setSlots] = useState<AvailableSlotDto[]>([]);
@@ -391,7 +392,6 @@ export function DoctorReservationPage() {
       subtitle="Votre créneau est verrouillé atomiquement pendant 5 minutes afin de garantir zéro double réservation."
     >
       {doctor && (
-        /* EN-TETE PRATICIEN & CLINIQUE AVANT SELECTION DU JOUR ET DE L'HEURE (GUIDE.md 06-Reservation) */
         <div className="mb-6 rounded-card bg-night p-6 text-paper flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="font-display text-2xl font-bold text-paper">{doctor.fullName}</h2>

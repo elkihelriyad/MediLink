@@ -1,18 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { KeyRound, ShieldCheck } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { MediLinkLogo } from '../components/brand/MediLinkLogo';
 import { apiRequest } from '../lib/api';
 import { defaultRouteForRole, useAuthStore } from '../store/authStore';
 import type { AuthResponseDto } from '../types/api';
-
-const DEMO_ACCOUNTS = [
-  { label: 'Patient', email: 'nadia.bennani@demo.medilink.ma', note: 'Accès direct' },
-  { label: 'Médecin (2FA)', email: 'dr.salma.idrissi@demo.medilink.ma', note: 'TOTP requis' },
-  { label: 'Secrétaire', email: 'accueil.safi@demo.medilink.ma', note: 'Safi' },
-  { label: 'Admin clinique (2FA)', email: 'admin.safi@demo.medilink.ma', note: 'TOTP requis' },
-  { label: 'Super-admin (2FA)', email: 'superadmin@demo.medilink.ma', note: 'Réseau' },
-];
 
 function AuthShell({
   title,
@@ -44,7 +37,6 @@ function AuthShell({
         </p>
       </div>
 
-      {/* Right Visual Half, Hidden on mobile so verification code stays visible (GUIDE.md 02-Authentification) */}
       <div className="hidden lg:flex relative overflow-hidden bg-night text-paper p-14 flex-col justify-between">
         <img
           src="/assets/safi-wave-night.jpg"
@@ -70,10 +62,10 @@ function AuthShell({
 
         <div className="relative z-10 max-w-md">
           <h2 className="font-display text-3xl font-bold text-paper">
-            Continuité clinique entre Safi, Marrakech et Essaouira.
+            Votre espace MediLink
           </h2>
           <p className="mt-3 text-sm text-[var(--color-night-muted)]">
-            Double authentification TOTP obligatoire pour les praticiens et administrateurs, gestion révocable des sessions actives et contrôle strict des accès médicaux.
+            Retrouvez vos rendez-vous, vos documents et vos téléconsultations dans les établissements du réseau.
           </p>
         </div>
       </div>
@@ -90,7 +82,12 @@ export function LoginPage() {
   const [step, setStep] = useState<'CREDENTIALS' | 'TWO_FACTOR' | 'EMAIL_OTP'>('CREDENTIALS');
   const [challengeToken, setChallengeToken] = useState('');
   const [code, setCode] = useState('');
-  const [demoHint, setDemoHint] = useState<string | null>(null);
+  const [maskedTarget, setMaskedTarget] = useState<string | null>(null);
+  const [expiresMinutes, setExpiresMinutes] = useState<number | null>(null);
+  const [totpEnrolled, setTotpEnrolled] = useState(true);
+  const [totpSecretManual, setTotpSecretManual] = useState<string | null>(null);
+  const [totpProvisioningUri, setTotpProvisioningUri] = useState<string | null>(null);
+  const [copiedSecret, setCopiedSecret] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -108,10 +105,16 @@ export function LoginPage() {
         navigate(defaultRouteForRole(res.user.primaryRole));
       } else if (res.status === 'TWO_FACTOR_REQUIRED') {
         setChallengeToken(res.challengeToken || '');
-        setDemoHint(res.demoOtpHint || null);
+        setMaskedTarget(res.maskedDestination || null);
+        setExpiresMinutes(res.expiresInMinutes || 5);
+        setTotpEnrolled(res.totpEnrolled ?? true);
+        setTotpSecretManual(res.totpSecretManual || null);
+        setTotpProvisioningUri(res.totpProvisioningUri || null);
+        setCopiedSecret(false);
         setStep('TWO_FACTOR');
       } else if (res.status === 'OTP_REQUIRED') {
-        setDemoHint(res.demoOtpHint || null);
+        setMaskedTarget(res.maskedDestination || null);
+        setExpiresMinutes(res.expiresInMinutes || 10);
         setStep('EMAIL_OTP');
       }
     } catch (err: any) {
@@ -229,46 +232,59 @@ export function LoginPage() {
               Créer un compte patient
             </Link>
           </p>
-
-          {/* Selecteur de comptes de demonstration reproductible */}
-          <div className="mt-8 rounded-card bg-mist p-4">
-            <p className="text-xs font-semibold text-ink">
-              Comptes fictifs de démonstration (mot de passe : MediLink2026!)
-            </p>
-            <div className="mt-2.5 flex flex-wrap gap-1.5">
-              {DEMO_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.email}
-                  type="button"
-                  onClick={() => {
-                    setEmail(acc.email);
-                    setPassword('MediLink2026!');
-                    setError(null);
-                  }}
-                  className="rounded-control bg-paper px-2.5 py-1.5 text-xs font-medium text-ink transition-colors duration-150 hover:bg-cobalt hover:text-paper"
-                >
-                  {acc.label}
-                </button>
-              ))}
-            </div>
-          </div>
         </>
       ) : (
         <form onSubmit={handleVerifyCode} className="space-y-4">
-          {demoHint && (
-            <div className="rounded-control bg-mist p-3.5 text-xs text-ink">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium">
-                  Mode démonstration, Code TOTP/OTP actif :
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setCode(demoHint)}
-                  className="font-mono text-sm font-bold text-cobalt underline"
-                >
-                  {demoHint} (utiliser)
-                </button>
+          {step === 'TWO_FACTOR' && !totpEnrolled && totpProvisioningUri && totpSecretManual && (
+            <div className="rounded-control border border-rule bg-mist p-4 space-y-3">
+              <div className="text-xs font-semibold text-ink">
+                Première connexion : configurez votre application d’authentification (TOTP)
               </div>
+              <div className="flex flex-col sm:flex-row items-center gap-4">
+                <div className="rounded-control bg-paper p-2 border border-rule shrink-0">
+                  <QRCodeSVG value={totpProvisioningUri} size={124} />
+                </div>
+                <div className="space-y-2 text-xs text-muted">
+                  <p>
+                    Scannez ce QR code avec Google Authenticator, Authy, 2FAS ou Microsoft Authenticator, puis saisissez le code à 6 chiffres ci-dessous.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-ink bg-paper border border-rule rounded px-2 py-1 select-all">
+                      {totpSecretManual}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(totpSecretManual);
+                        setCopiedSecret(true);
+                      }}
+                      className="text-xs font-medium text-cobalt hover:text-deep"
+                    >
+                      {copiedSecret ? 'Copiée' : 'Copier la clé'}
+                    </button>
+                  </div>
+                  <p className="text-[11px]">
+                    Par sécurité, ce QR code ne sera plus affiché après validation de votre premier code TOTP.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {maskedTarget && (
+            <div className="rounded-control bg-mist p-3.5 text-xs text-ink">
+              {step === 'TWO_FACTOR' ? (
+                <span>
+                  Utilisez votre application d’authentification TOTP ou le code de secours envoyé à{' '}
+                  <strong>{maskedTarget}</strong>
+                  {expiresMinutes ? ` (valable ${expiresMinutes} min)` : ''}.
+                </span>
+              ) : (
+                <span>
+                  Code d’activation envoyé à <strong>{maskedTarget}</strong>
+                  {expiresMinutes ? ` (valable ${expiresMinutes} min)` : ''}.
+                </span>
+              )}
             </div>
           )}
 
@@ -304,6 +320,10 @@ export function LoginPage() {
             onClick={() => {
               setStep('CREDENTIALS');
               setCode('');
+              setTotpEnrolled(true);
+              setTotpSecretManual(null);
+              setTotpProvisioningUri(null);
+              setCopiedSecret(false);
               setError(null);
             }}
             className="w-full text-center text-sm text-muted hover:text-ink"
@@ -326,18 +346,29 @@ export function RegisterPage() {
   const [phone, setPhone] = useState('');
   const [birthDate, setBirthDate] = useState('');
   const [password, setPassword] = useState('');
+  const [otpChannel, setOtpChannel] = useState<'EMAIL' | 'SMS'>('EMAIL');
   const [consentAccepted, setConsentAccepted] = useState(false);
 
   const [otpStep, setOtpStep] = useState(false);
   const [otpCode, setOtpCode] = useState('');
-  const [demoHint, setDemoHint] = useState<string | null>(null);
+  const [maskedTarget, setMaskedTarget] = useState<string | null>(null);
+  const [expiresMinutes, setExpiresMinutes] = useState(10);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = window.setTimeout(() => setResendCooldown((s) => s - 1), 1000);
+    return () => window.clearTimeout(t);
+  }, [resendCooldown]);
 
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
     setError(null);
+    setInfoMsg(null);
     try {
       const res = await apiRequest<AuthResponseDto>('/api/v1/auth/register', {
         method: 'POST',
@@ -349,13 +380,37 @@ export function RegisterPage() {
           birthDate: birthDate || null,
           password,
           consentAccepted,
+          otpChannel,
           policyVersion: 'v1.0-0908-2026',
         }),
       });
-      setDemoHint(res.demoOtpHint || null);
+      setMaskedTarget(res.maskedDestination || null);
+      setExpiresMinutes(res.expiresInMinutes || 10);
+      setResendCooldown(60);
+      setInfoMsg(res.message || null);
       setOtpStep(true);
     } catch (err: any) {
       setError(err.message || 'Échec de l’inscription.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleResendOtp() {
+    setLoading(true);
+    setError(null);
+    setInfoMsg(null);
+    try {
+      const res = await apiRequest<AuthResponseDto>('/api/v1/auth/resend-otp', {
+        method: 'POST',
+        body: JSON.stringify({ email, otpChannel }),
+      });
+      setMaskedTarget(res.maskedDestination || maskedTarget);
+      setExpiresMinutes(res.expiresInMinutes || 10);
+      setResendCooldown(60);
+      setInfoMsg(res.message || 'Nouveau code envoyé.');
+    } catch (err: any) {
+      setError(err.message || 'Impossible de renvoyer le code.');
     } finally {
       setLoading(false);
     }
@@ -487,6 +542,33 @@ export function RegisterPage() {
             />
           </div>
 
+          <fieldset className="rounded-control border border-rule p-3 space-y-2">
+            <legend className="px-1 text-xs font-medium text-muted">
+              Canal de réception du code de vérification
+            </legend>
+            <div className="flex flex-wrap gap-4 text-xs text-ink">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="otpChannel"
+                  checked={otpChannel === 'EMAIL'}
+                  onChange={() => setOtpChannel('EMAIL')}
+                />
+                <span>Par e-mail</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="otpChannel"
+                  checked={otpChannel === 'SMS'}
+                  disabled={!phone.trim()}
+                  onChange={() => setOtpChannel('SMS')}
+                />
+                <span>Par SMS (téléphone requis)</span>
+              </label>
+            </div>
+          </fieldset>
+
           <label className="flex items-start gap-2.5 rounded-control bg-mist p-3.5 text-xs text-ink cursor-pointer">
             <input
               type="checkbox"
@@ -517,18 +599,15 @@ export function RegisterPage() {
         </form>
       ) : (
         <form onSubmit={handleConfirmOtp} className="space-y-4">
-          {demoHint && (
-            <div className="rounded-control bg-mist p-3.5 text-xs text-ink flex items-center justify-between">
-              <span>Mode démonstration, Code OTP généré :</span>
-              <button
-                type="button"
-                onClick={() => setOtpCode(demoHint)}
-                className="font-mono text-sm font-bold text-cobalt underline"
-              >
-                {demoHint} (remplir)
-              </button>
-            </div>
-          )}
+          <div className="rounded-control bg-mist p-3.5 text-xs text-ink space-y-1">
+            {infoMsg && <p className="font-medium">{infoMsg}</p>}
+            {maskedTarget && (
+              <p className="text-muted">
+                Destinataire : <strong className="text-ink">{maskedTarget}</strong> (validité :{' '}
+                {expiresMinutes} minutes).
+              </p>
+            )}
+          </div>
 
           <div>
             <label htmlFor="reg-otp" className="block text-sm font-medium text-ink mb-1.5">
@@ -553,6 +632,17 @@ export function RegisterPage() {
           >
             {loading ? 'Activation…' : 'Activer mon compte'}
           </button>
+
+          <button
+            type="button"
+            disabled={loading || resendCooldown > 0}
+            onClick={handleResendOtp}
+            className="w-full text-center text-xs font-medium text-cobalt hover:text-deep disabled:text-muted"
+          >
+            {resendCooldown > 0
+              ? `Renvoyer un code dans ${resendCooldown} s`
+              : 'Renvoyer un nouveau code'}
+          </button>
         </form>
       )}
     </AuthShell>
@@ -564,7 +654,6 @@ export function PasswordRecoveryPage() {
   const [otpCode, setOtpCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [step, setStep] = useState<'ASK' | 'CONFIRM' | 'DONE'>('ASK');
-  const [demoHint, setDemoHint] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -573,11 +662,10 @@ export function PasswordRecoveryPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<{ message: string; demoOtpHint?: string }>(
+      await apiRequest<{ message: string }>(
         '/api/v1/auth/password-recovery/request',
         { method: 'POST', body: JSON.stringify({ email }) }
       );
-      setDemoHint(res.demoOtpHint || null);
       setStep('CONFIRM');
     } catch (err: any) {
       setError(err.message);
@@ -649,18 +737,9 @@ export function PasswordRecoveryPage() {
 
       {step === 'CONFIRM' && (
         <form onSubmit={confirmReset} className="space-y-4">
-          {demoHint && (
-            <div className="rounded-control bg-mist p-3 text-xs flex items-center justify-between">
-              <span>Mode démonstration, Code :</span>
-              <button
-                type="button"
-                onClick={() => setOtpCode(demoHint)}
-                className="font-mono font-bold text-cobalt underline"
-              >
-                {demoHint}
-              </button>
-            </div>
-          )}
+          <p className="rounded-control bg-mist p-3 text-xs text-muted">
+            Si un compte correspond à cette adresse, un code de récupération à 6 chiffres vient d’être envoyé (validité : 15 minutes).
+          </p>
           <div>
             <label htmlFor="rec-otp" className="block text-sm font-medium text-ink mb-1">
               Code à 6 chiffres

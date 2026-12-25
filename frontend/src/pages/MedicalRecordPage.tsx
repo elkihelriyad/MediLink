@@ -358,7 +358,6 @@ export function MedicalRecordPage() {
         />
       ) : (
         <div className="space-y-6">
-          {/* BANDEAU IDENTITE & ALERTES CLINIQUES CRITIQUES (GUIDE.md 08-Dossier-Medical CharmHealth) */}
           <section className="rounded-card border border-rule bg-paper p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>

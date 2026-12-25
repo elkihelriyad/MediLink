@@ -175,7 +175,6 @@ export function PatientDashboardPage() {
             </div>
           ))}
 
-          {/* BLOC PRIORITAIRE : PROCHAIN RENDEZ-VOUS (GUIDE.md 03-Dashboard-Patient) */}
           <div className="grid gap-6 lg:grid-cols-12">
             <section className="lg:col-span-7 rounded-card border border-rule bg-paper p-6 flex flex-col justify-between">
               <div>

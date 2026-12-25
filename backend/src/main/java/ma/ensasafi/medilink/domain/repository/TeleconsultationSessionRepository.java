@@ -12,4 +12,5 @@ public interface TeleconsultationSessionRepository extends JpaRepository<Telecon
     Optional<TeleconsultationSession> findByAppointmentId(UUID appointmentId);
     Optional<TeleconsultationSession> findByRoomCode(String roomCode);
     List<TeleconsultationSession> findByAppointmentDoctorIdAndStatus(UUID doctorId, TeleconsultationStatus status);
+    List<TeleconsultationSession> findByStatus(TeleconsultationStatus status);
 }

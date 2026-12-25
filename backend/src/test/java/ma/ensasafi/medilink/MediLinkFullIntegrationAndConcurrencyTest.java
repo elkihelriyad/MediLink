@@ -255,9 +255,12 @@ class MediLinkFullIntegrationAndConcurrencyTest {
                 .andReturn();
 
         UserAccount amina = userRepository.findByEmailIgnoreCase("amina.mansour@test.medilink.ma").orElseThrow();
-        // Simuler verification OTP en posant un code connu
+        // Simuler verification OTP avec le bon usage REGISTER_VERIFY et verifier l'absence de fuite du secret dans la reponse
+        assertThat(regRes.getResponse().getContentAsString()).doesNotContain("demoOtpHint");
+        amina.setOtpPurpose("REGISTER_VERIFY");
         amina.setOtpCodeHash(ma.ensasafi.medilink.common.CryptoService.sha256Hex("123456"));
         amina.setOtpExpiresAt(Instant.now().plusSeconds(300));
+        amina.setOtpAttempts(0);
         userRepository.saveAndFlush(amina);
 
         MvcResult otpRes = mockMvc.perform(post("/api/v1/auth/verify-otp")

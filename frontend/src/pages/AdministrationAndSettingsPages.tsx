@@ -17,7 +17,6 @@ import { apiRequest, formatDateTimeFr } from '../lib/api';
 import { useAuthStore } from '../store/authStore';
 import type { ClinicDto, NotificationDto, SystemRole } from '../types/api';
 
-// ECRAN 13, ADMINISTRATION DU PERSONNEL & MODELES MULTILINGUES (GUIDE.md 13-Administration)
 export function AdministrationPage() {
   const { user } = useAuthStore();
   const [clinics, setClinics] = useState<ClinicDto[]>([]);
@@ -425,7 +424,6 @@ export function AdministrationPage() {
   );
 }
 
-// ECRAN 14, NOTIFICATIONS PAR CANAL & PARAMETRES DE SECURITE (GUIDE.md 14-Notifications-Parametres)
 export function SettingsAndNotificationsPage() {
   const { user, updateUser, clearSession } = useAuthStore();
   const navigate = useNavigate();
@@ -607,6 +605,23 @@ export function SettingsAndNotificationsPage() {
                           <p className="text-sm font-semibold text-ink">{n.title}</p>
                         </div>
                         <p className="text-sm text-muted">{n.content}</p>
+                        {n.actionUrl && (
+                          <div className="pt-1 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => navigate(n.actionUrl!)}
+                              className="inline-flex h-8 items-center rounded-control bg-cobalt px-3 text-xs font-medium text-paper hover:bg-deep"
+                            >
+                              {n.actionUrl.startsWith('/confirmer-presence/')
+                                ? 'Confirmer ma présence'
+                                : n.actionUrl === '/medecin'
+                                ? 'Voir la salle d’attente'
+                                : n.actionUrl === '/transactions'
+                                ? 'Voir mes reçus'
+                                : 'Ouvrir'}
+                            </button>
+                          </div>
+                        )}
                       </div>
                       <div className="text-left sm:text-right shrink-0 space-y-1">
                         <p className="font-mono text-xs text-muted tabular-nums">

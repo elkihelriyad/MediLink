@@ -38,6 +38,13 @@ public class AuthController {
         return authService.verifyRegistrationOtp(req, http.getRemoteAddr(), http.getHeader("User-Agent"));
     }
 
+    @PostMapping("/resend-otp")
+    public Map<String, Object> resendOtp(
+            @Valid @RequestBody AuthService.ResendOtpRequest req,
+            HttpServletRequest http) {
+        return authService.resendRegistrationOtp(req, http.getRemoteAddr());
+    }
+
     @PostMapping("/login")
     public Map<String, Object> login(
             @Valid @RequestBody AuthService.LoginRequest req,

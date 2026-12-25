@@ -40,6 +40,21 @@ public class Notification {
     @Column(name = "delivery_status", nullable = false, length = 30)
     private String deliveryStatus = "SIMULATED_SENT";
 
+    @Column(name = "idempotency_key", length = 180)
+    private String idempotencyKey;
+
+    @Column(name = "reminder_milestone", length = 16)
+    private String reminderMilestone;
+
+    @Column(name = "schedule_version")
+    private Integer scheduleVersion;
+
+    @Column(name = "sent_at")
+    private Instant sentAt;
+
+    @Column(name = "last_error", columnDefinition = "TEXT")
+    private String lastError;
+
     @Column(name = "read_at")
     private Instant readAt;
 
@@ -66,6 +81,16 @@ public class Notification {
     public void setActionUrl(String actionUrl) { this.actionUrl = actionUrl; }
     public String getDeliveryStatus() { return deliveryStatus; }
     public void setDeliveryStatus(String deliveryStatus) { this.deliveryStatus = deliveryStatus; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
+    public String getReminderMilestone() { return reminderMilestone; }
+    public void setReminderMilestone(String reminderMilestone) { this.reminderMilestone = reminderMilestone; }
+    public Integer getScheduleVersion() { return scheduleVersion; }
+    public void setScheduleVersion(Integer scheduleVersion) { this.scheduleVersion = scheduleVersion; }
+    public Instant getSentAt() { return sentAt; }
+    public void setSentAt(Instant sentAt) { this.sentAt = sentAt; }
+    public String getLastError() { return lastError; }
+    public void setLastError(String lastError) { this.lastError = lastError; }
     public Instant getReadAt() { return readAt; }
     public void setReadAt(Instant readAt) { this.readAt = readAt; }
     public Instant getCreatedAt() { return createdAt; }

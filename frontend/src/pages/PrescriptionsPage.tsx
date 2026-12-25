@@ -190,7 +190,6 @@ export function PrescriptionsPage() {
       subtitle="Rédaction assistée avec détection d’allergies, signature électronique horodatée et vérification par QR code."
     >
       <div className="grid gap-6 lg:grid-cols-12 items-start">
-        {/* COLONNE GAUCHE : EDITEUR CLINIQUE (MEDECIN) OU LISTE DES ORDONNANCES (PATIENT), GUIDE.md 09-Ordonnances */}
         <section className="lg:col-span-6 space-y-6">
           {isDoctor && (
             <div className="rounded-card border border-rule bg-paper p-6 space-y-5">

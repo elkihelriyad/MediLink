@@ -48,6 +48,7 @@ export interface UserProfileDto {
   primaryRole: SystemRole;
   emailVerified: boolean;
   twoFactorEnabled: boolean;
+  totpEnrolled?: boolean;
   notifyEmail: boolean;
   notifySms: boolean;
   notifyWeb: boolean;
@@ -61,9 +62,13 @@ export interface AuthResponseDto {
   accessToken?: string;
   refreshToken?: string;
   challengeToken?: string;
-  demoOtpHint?: string;
-  totpProvisioningUri?: string;
+  channel?: string;
+  maskedDestination?: string;
+  expiresInMinutes?: number;
+  delivered?: boolean;
+  totpEnrolled?: boolean;
   totpSecretManual?: string;
+  totpProvisioningUri?: string;
   user?: UserProfileDto;
   message?: string;
 }
@@ -117,6 +122,10 @@ export interface AppointmentDto {
   status: AppointmentStatus;
   lockExpiresAt: string | null;
   feeMad: number;
+  netPayableMad?: number;
+  discountAmountMad?: number;
+  timezoneId?: string;
+  scheduleVersion?: number;
   cancellationFeeMad: number;
   insuranceDeclared: string | null;
   patientConfirmedAttendance: boolean;

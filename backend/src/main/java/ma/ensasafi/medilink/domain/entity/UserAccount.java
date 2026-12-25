@@ -48,12 +48,24 @@ public class UserAccount {
     @Column(name = "otp_expires_at")
     private Instant otpExpiresAt;
 
+    @Column(name = "otp_purpose", length = 40)
+    private String otpPurpose;
+
+    @Column(name = "otp_target", length = 180)
+    private String otpTarget;
+
+    @Column(name = "otp_attempts", nullable = false)
+    private int otpAttempts = 0;
+
     @Column(name = "two_factor_enabled", nullable = false)
     private boolean twoFactorEnabled = false;
 
     @Convert(converter = EncryptedStringConverter.class)
     @Column(name = "totp_secret_enc")
     private String totpSecret;
+
+    @Column(name = "totp_enrolled", nullable = false)
+    private boolean totpEnrolled = false;
 
     @Column(name = "notify_email", nullable = false)
     private boolean notifyEmail = true;
@@ -104,10 +116,18 @@ public class UserAccount {
     public void setOtpCodeHash(String otpCodeHash) { this.otpCodeHash = otpCodeHash; }
     public Instant getOtpExpiresAt() { return otpExpiresAt; }
     public void setOtpExpiresAt(Instant otpExpiresAt) { this.otpExpiresAt = otpExpiresAt; }
+    public String getOtpPurpose() { return otpPurpose; }
+    public void setOtpPurpose(String otpPurpose) { this.otpPurpose = otpPurpose; }
+    public String getOtpTarget() { return otpTarget; }
+    public void setOtpTarget(String otpTarget) { this.otpTarget = otpTarget; }
+    public int getOtpAttempts() { return otpAttempts; }
+    public void setOtpAttempts(int otpAttempts) { this.otpAttempts = otpAttempts; }
     public boolean isTwoFactorEnabled() { return twoFactorEnabled; }
     public void setTwoFactorEnabled(boolean twoFactorEnabled) { this.twoFactorEnabled = twoFactorEnabled; }
     public String getTotpSecret() { return totpSecret; }
     public void setTotpSecret(String totpSecret) { this.totpSecret = totpSecret; }
+    public boolean isTotpEnrolled() { return totpEnrolled; }
+    public void setTotpEnrolled(boolean totpEnrolled) { this.totpEnrolled = totpEnrolled; }
     public boolean isNotifyEmail() { return notifyEmail; }
     public void setNotifyEmail(boolean notifyEmail) { this.notifyEmail = notifyEmail; }
     public boolean isNotifySms() { return notifySms; }

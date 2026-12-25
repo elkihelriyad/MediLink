@@ -73,6 +73,9 @@ public class Appointment {
     @Column(name = "attendance_confirm_token", length = 80)
     private String attendanceConfirmToken;
 
+    @Column(name = "schedule_version", nullable = false)
+    private int scheduleVersion = 1;
+
     @Column(name = "recurring_series_id")
     private UUID recurringSeriesId;
 
@@ -128,6 +131,8 @@ public class Appointment {
     public void setPatientConfirmedAttendance(boolean patientConfirmedAttendance) { this.patientConfirmedAttendance = patientConfirmedAttendance; }
     public String getAttendanceConfirmToken() { return attendanceConfirmToken; }
     public void setAttendanceConfirmToken(String attendanceConfirmToken) { this.attendanceConfirmToken = attendanceConfirmToken; }
+    public int getScheduleVersion() { return scheduleVersion; }
+    public void setScheduleVersion(int scheduleVersion) { this.scheduleVersion = scheduleVersion; }
     public UUID getRecurringSeriesId() { return recurringSeriesId; }
     public void setRecurringSeriesId(UUID recurringSeriesId) { this.recurringSeriesId = recurringSeriesId; }
     public String getReason() { return reason; }

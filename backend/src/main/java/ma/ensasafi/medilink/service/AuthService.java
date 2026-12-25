@@ -40,9 +40,11 @@ public class AuthService {
             @NotBlank String lastName,
             LocalDate birthDate,
             boolean consentAccepted,
-            String policyVersion
+            String policyVersion,
+            String otpChannel
     ) {}
 
+    public record ResendOtpRequest(@NotBlank @Email String email, String otpChannel) {}
     public record VerifyOtpRequest(@NotBlank @Email String email, @NotBlank String otpCode) {}
     public record LoginRequest(@NotBlank @Email String email, @NotBlank String password) {}
     public record Verify2faRequest(@NotBlank String challengeToken, @NotBlank String code) {}
@@ -69,8 +71,12 @@ public class AuthService {
     private final JwtService jwtService;
     private final TotpService totpService;
     private final AuditService auditService;
+    private static final int MAX_OTP_ATTEMPTS = 5;
+    private static final String PURPOSE_REGISTER = "REGISTER_VERIFY";
+    private static final String PURPOSE_2FA = "TWO_FACTOR_LOGIN";
+    private static final String PURPOSE_RESET = "PASSWORD_RESET";
+
     private final JavaMailSender mailSender;
-    private final boolean demoHintEnabled;
     private final SecureRandom secureRandom = new SecureRandom();
     private final Map<String, PkceGrant> pkceGrants = new ConcurrentHashMap<>();
 
@@ -86,8 +92,7 @@ public class AuthService {
             JwtService jwtService,
             TotpService totpService,
             AuditService auditService,
-            Optional<JavaMailSender> mailSender,
-            @Value("${medilink.demo.seed-enabled:false}") boolean demoHintEnabled) {
+            Optional<JavaMailSender> mailSender) {
         this.userRepository = userRepository;
         this.membershipRepository = membershipRepository;
         this.doctorProfileRepository = doctorProfileRepository;
@@ -100,7 +105,6 @@ public class AuthService {
         this.totpService = totpService;
         this.auditService = auditService;
         this.mailSender = mailSender.orElse(null);
-        this.demoHintEnabled = demoHintEnabled;
     }
 
     @Transactional
@@ -114,18 +118,18 @@ public class AuthService {
             throw ApiException.conflict("EMAIL_ALREADY_EXISTS", "Un compte existe déjà avec cette adresse e-mail.");
         }
 
+        String channel = normalizeOtpChannel(req.otpChannel(), req.phone());
         String otp = generateSixDigitCode();
         UserAccount user = new UserAccount();
         user.setEmail(normalizedEmail);
-        user.setPhone(req.phone());
+        user.setPhone(req.phone() != null ? req.phone().trim() : null);
         user.setPasswordHash(passwordEncoder.encode(req.password()));
         user.setFirstName(req.firstName().trim());
         user.setLastName(req.lastName().trim());
         user.setBirthDate(req.birthDate());
         user.setPrimaryRole(SystemRole.PATIENT);
         user.setEmailVerified(false);
-        user.setOtpCodeHash(CryptoService.sha256Hex(otp));
-        user.setOtpExpiresAt(Instant.now().plus(10, ChronoUnit.MINUTES));
+        setChallenge(user, PURPOSE_REGISTER, otp, channel.equals("SMS") ? user.getPhone() : user.getEmail(), 10);
         userRepository.save(user);
 
         PatientConsent consent = new PatientConsent();
@@ -140,21 +144,54 @@ public class AuthService {
         record.setPatient(user);
         medicalRecordRepository.save(record);
 
-        sendSimulatedOrSmtpEmail(user.getEmail(), "Code de vérification MediLink",
+        boolean delivered = dispatchOtp(user, channel, "Code de vérification MediLink",
                 "Votre code de vérification à usage unique est : " + otp + " (valable 10 minutes).");
 
         auditService.record(null, null, user.getId(), "PATIENT_REGISTERED",
                 "USER", user.getId().toString(), ipAddress,
-                "Inscription patient initiée + consentement " + consent.getPolicyVersion(), false);
+                "Inscription patient initiée + consentement " + consent.getPolicyVersion() + " (canal OTP : " + channel + ")", false);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", "OTP_REQUIRED");
         out.put("email", user.getEmail());
-        out.put("message", "Un code de vérification à 6 chiffres a été envoyé pour activer votre compte.");
-        if (demoHintEnabled) {
-            out.put("demoOtpHint", otp);
-        }
+        out.put("channel", channel);
+        out.put("maskedDestination", maskDestination(channel.equals("SMS") ? user.getPhone() : user.getEmail(), channel));
+        out.put("expiresInMinutes", 10);
+        out.put("delivered", delivered);
+        out.put("message", delivered
+                ? "Un code de vérification à 6 chiffres a été envoyé."
+                : "Compte créé, mais l'envoi du code a échoué temporairement. Utilisez le bouton de renvoi.");
         return out;
+    }
+
+    @Transactional
+    public Map<String, Object> resendRegistrationOtp(ResendOtpRequest req, String ipAddress) {
+        UserAccount user = userRepository.findByEmailIgnoreCase(req.email().trim())
+                .orElseThrow(() -> ApiException.notFound("Compte introuvable."));
+        if (user.isEmailVerified()) {
+            throw ApiException.badRequest("ALREADY_VERIFIED", "Ce compte est déjà activé.");
+        }
+        String channel = normalizeOtpChannel(req.otpChannel(), user.getPhone());
+        String otp = generateSixDigitCode();
+        setChallenge(user, PURPOSE_REGISTER, otp, channel.equals("SMS") ? user.getPhone() : user.getEmail(), 10);
+        userRepository.save(user);
+
+        boolean delivered = dispatchOtp(user, channel, "Nouveau code de vérification MediLink",
+                "Votre nouveau code de vérification est : " + otp + " (valable 10 minutes). L'ancien code est invalidé.");
+
+        auditService.record(null, null, user.getId(), "OTP_RESENT",
+                "USER", user.getId().toString(), ipAddress, "Renvoi OTP inscription via " + channel, false);
+
+        return Map.of(
+                "status", "OTP_REQUIRED",
+                "channel", channel,
+                "maskedDestination", maskDestination(channel.equals("SMS") ? user.getPhone() : user.getEmail(), channel),
+                "expiresInMinutes", 10,
+                "delivered", delivered,
+                "message", delivered
+                        ? "Un nouveau code vient d'être envoyé. L'ancien code est invalidé."
+                        : "L'envoi SMTP est momentanément indisponible. Réessayez dans quelques instants."
+        );
     }
 
     @Transactional
@@ -162,15 +199,9 @@ public class AuthService {
         UserAccount user = userRepository.findByEmailIgnoreCase(req.email().trim())
                 .orElseThrow(() -> ApiException.notFound("Compte introuvable."));
 
-        if (user.getOtpCodeHash() == null || user.getOtpExpiresAt() == null
-                || user.getOtpExpiresAt().isBefore(Instant.now())
-                || !user.getOtpCodeHash().equals(CryptoService.sha256Hex(req.otpCode().trim()))) {
-            throw ApiException.badRequest("INVALID_OTP", "Code de vérification invalide ou expiré.");
-        }
+        verifyAndConsumeChallenge(user, PURPOSE_REGISTER, req.otpCode().trim(), "INVALID_OTP");
 
         user.setEmailVerified(true);
-        user.setOtpCodeHash(null);
-        user.setOtpExpiresAt(null);
         userRepository.save(user);
 
         return createAuthenticatedSessionResponse(user, ipAddress, userAgent);
@@ -192,15 +223,23 @@ public class AuthService {
         }
 
         if (!user.isEmailVerified()) {
+            String channel = "EMAIL";
             String otp = generateSixDigitCode();
-            user.setOtpCodeHash(CryptoService.sha256Hex(otp));
-            user.setOtpExpiresAt(Instant.now().plus(10, ChronoUnit.MINUTES));
+            setChallenge(user, PURPOSE_REGISTER, otp, user.getEmail(), 10);
             userRepository.save(user);
+            boolean delivered = dispatchOtp(user, channel, "Code de vérification MediLink",
+                    "Votre code de vérification à usage unique est : " + otp + " (valable 10 minutes).");
+
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("status", "OTP_REQUIRED");
             out.put("email", user.getEmail());
-            out.put("message", "Veuillez confirmer votre adresse e-mail avec le code à usage unique.");
-            if (demoHintEnabled) out.put("demoOtpHint", otp);
+            out.put("channel", channel);
+            out.put("maskedDestination", maskDestination(user.getEmail(), channel));
+            out.put("expiresInMinutes", 10);
+            out.put("delivered", delivered);
+            out.put("message", delivered
+                    ? "Veuillez confirmer votre compte avec le code envoyé à votre adresse."
+                    : "Impossible d'envoyer le code actuellement. Réessayez avec le bouton de renvoi.");
             return out;
         }
 
@@ -209,23 +248,28 @@ public class AuthService {
             if (user.getTotpSecret() == null || user.getTotpSecret().isBlank()) {
                 user.setTotpSecret(totpService.generateBase32Secret());
                 user.setTwoFactorEnabled(true);
+                user.setTotpEnrolled(false);
             }
-            String smsFallbackOtp = generateSixDigitCode();
-            user.setOtpCodeHash(CryptoService.sha256Hex(smsFallbackOtp));
-            user.setOtpExpiresAt(Instant.now().plus(5, ChronoUnit.MINUTES));
+            // Envoyer un code de secours par e-mail (sans jamais l'exposer dans la reponse HTTP)
+            String fallbackOtp = generateSixDigitCode();
+            setChallenge(user, PURPOSE_2FA, fallbackOtp, user.getEmail(), 5);
             userRepository.save(user);
 
-            sendSimulatedOrSmtpEmail(user.getEmail(), "Code de double authentification MediLink",
-                    "Code de vérification 2FA : " + smsFallbackOtp + " (ou utilisez votre application TOTP).");
+            sendEmailStrict(user.getEmail(), "Code de double authentification MediLink",
+                    "Code de vérification 2FA : " + fallbackOtp + " (valable 5 minutes, ou utilisez votre application TOTP).");
 
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("status", "TWO_FACTOR_REQUIRED");
             out.put("challengeToken", jwtService.issueTwoFactorChallengeToken(user));
-            out.put("message", "Authentification à deux facteurs requise (application TOTP ou code SMS/e-mail).");
-            if (demoHintEnabled) {
-                out.put("demoOtpHint", totpService.currentTotpCode(user.getTotpSecret()));
+            out.put("maskedDestination", maskDestination(user.getEmail(), "EMAIL"));
+            out.put("expiresInMinutes", 5);
+            out.put("totpEnrolled", user.isTotpEnrolled());
+            if (!user.isTotpEnrolled()) {
                 out.put("totpSecretManual", user.getTotpSecret());
                 out.put("totpProvisioningUri", totpService.buildProvisioningUri(user.getEmail(), user.getTotpSecret()));
+                out.put("message", "Première connexion : scannez ce QR code avec votre application d'authentification TOTP, puis saisissez le code à 6 chiffres.");
+            } else {
+                out.put("message", "Saisissez le code de votre application d'authentification TOTP (ou le code de secours envoyé par e-mail).");
             }
             return out;
         }
@@ -250,20 +294,36 @@ public class AuthService {
 
         String code = req.code().trim();
         boolean totpOk = totpService.verifyCode(user.getTotpSecret(), code);
-        boolean otpOk = user.getOtpCodeHash() != null
-                && user.getOtpExpiresAt() != null
-                && user.getOtpExpiresAt().isAfter(Instant.now())
-                && user.getOtpCodeHash().equals(CryptoService.sha256Hex(code));
+        boolean otpOk = false;
+        if (!totpOk) {
+            if (PURPOSE_2FA.equals(user.getOtpPurpose())
+                    && user.getOtpCodeHash() != null
+                    && user.getOtpExpiresAt() != null
+                    && user.getOtpExpiresAt().isAfter(Instant.now())
+                    && user.getOtpAttempts() < MAX_OTP_ATTEMPTS) {
+                if (user.getOtpCodeHash().equals(CryptoService.sha256Hex(code))) {
+                    otpOk = true;
+                } else {
+                    user.setOtpAttempts(user.getOtpAttempts() + 1);
+                    if (user.getOtpAttempts() >= MAX_OTP_ATTEMPTS) {
+                        clearChallenge(user);
+                    }
+                    userRepository.save(user);
+                }
+            }
+        }
 
         if (!totpOk && !otpOk) {
             auditService.record(null, null, null, "TWO_FACTOR_FAILED",
                     "USER", user.getId().toString(), ipAddress, "Code 2FA invalide", true);
-            throw ApiException.unauthorized("Code de double authentification invalide.");
+            throw ApiException.unauthorized("Code de double authentification invalide ou expiré.");
         }
 
         user.setTwoFactorEnabled(true);
-        user.setOtpCodeHash(null);
-        user.setOtpExpiresAt(null);
+        if (totpOk) {
+            user.setTotpEnrolled(true);
+        }
+        clearChallenge(user);
         userRepository.save(user);
 
         return createAuthenticatedSessionResponse(user, ipAddress, userAgent);
@@ -363,19 +423,16 @@ public class AuthService {
 
     @Transactional
     public Map<String, Object> requestPasswordReset(PasswordResetRequest req) {
-        String otp = generateSixDigitCode();
         userRepository.findByEmailIgnoreCase(req.email().trim()).ifPresent(user -> {
-            user.setOtpCodeHash(CryptoService.sha256Hex(otp));
-            user.setOtpExpiresAt(Instant.now().plus(15, ChronoUnit.MINUTES));
+            String otp = generateSixDigitCode();
+            setChallenge(user, PURPOSE_RESET, otp, user.getEmail(), 15);
             userRepository.save(user);
-            sendSimulatedOrSmtpEmail(user.getEmail(), "Récupération de compte MediLink",
-                    "Votre code de réinitialisation de mot de passe est : " + otp);
+            sendEmailStrict(user.getEmail(), "Récupération de compte MediLink",
+                    "Votre code de réinitialisation de mot de passe est : " + otp + " (valable 15 minutes).");
         });
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("message", "Si un compte correspond à cette adresse, un code de réinitialisation vient d'être envoyé.");
-        if (demoHintEnabled) {
-            out.put("demoOtpHint", otp);
-        }
+        out.put("expiresInMinutes", 15);
         return out;
     }
 
@@ -383,14 +440,8 @@ public class AuthService {
     public Map<String, String> confirmPasswordReset(PasswordResetConfirmRequest req, String ipAddress) {
         UserAccount user = userRepository.findByEmailIgnoreCase(req.email().trim())
                 .orElseThrow(() -> ApiException.badRequest("INVALID_RESET_CODE", "Code invalide ou expiré."));
-        if (user.getOtpCodeHash() == null || user.getOtpExpiresAt() == null
-                || user.getOtpExpiresAt().isBefore(Instant.now())
-                || !user.getOtpCodeHash().equals(CryptoService.sha256Hex(req.otpCode().trim()))) {
-            throw ApiException.badRequest("INVALID_RESET_CODE", "Code de récupération invalide ou expiré.");
-        }
+        verifyAndConsumeChallenge(user, PURPOSE_RESET, req.otpCode().trim(), "INVALID_RESET_CODE");
         user.setPasswordHash(passwordEncoder.encode(req.newPassword()));
-        user.setOtpCodeHash(null);
-        user.setOtpExpiresAt(null);
         userRepository.save(user);
 
         // Revoquer les anciennes sessions par securite
@@ -485,6 +536,7 @@ public class AuthService {
         dto.put("primaryRole", user.getPrimaryRole().name());
         dto.put("emailVerified", user.isEmailVerified());
         dto.put("twoFactorEnabled", user.isTwoFactorEnabled());
+        dto.put("totpEnrolled", user.isTotpEnrolled());
         dto.put("notifyEmail", user.isNotifyEmail());
         dto.put("notifySms", user.isNotifySms());
         dto.put("notifyWeb", user.isNotifyWeb());
@@ -516,8 +568,79 @@ public class AuthService {
         return "Poste Web";
     }
 
-    private void sendSimulatedOrSmtpEmail(String to, String subject, String body) {
-        if (mailSender == null) return;
+    private void setChallenge(UserAccount user, String purpose, String rawCode, String target, int expiresMinutes) {
+        user.setOtpPurpose(purpose);
+        user.setOtpTarget(target);
+        user.setOtpCodeHash(CryptoService.sha256Hex(rawCode));
+        user.setOtpExpiresAt(Instant.now().plus(expiresMinutes, ChronoUnit.MINUTES));
+        user.setOtpAttempts(0);
+    }
+
+    private void clearChallenge(UserAccount user) {
+        user.setOtpPurpose(null);
+        user.setOtpTarget(null);
+        user.setOtpCodeHash(null);
+        user.setOtpExpiresAt(null);
+        user.setOtpAttempts(0);
+    }
+
+    private void verifyAndConsumeChallenge(UserAccount user, String expectedPurpose, String rawCode, String errorCode) {
+        if (!expectedPurpose.equals(user.getOtpPurpose())
+                || user.getOtpCodeHash() == null
+                || user.getOtpExpiresAt() == null
+                || user.getOtpExpiresAt().isBefore(Instant.now())
+                || user.getOtpAttempts() >= MAX_OTP_ATTEMPTS) {
+            throw ApiException.badRequest(errorCode, "Code invalide, expiré ou remplacé.");
+        }
+        if (!user.getOtpCodeHash().equals(CryptoService.sha256Hex(rawCode))) {
+            user.setOtpAttempts(user.getOtpAttempts() + 1);
+            if (user.getOtpAttempts() >= MAX_OTP_ATTEMPTS) {
+                clearChallenge(user);
+            }
+            userRepository.save(user);
+            throw ApiException.badRequest(errorCode, "Code incorrect. Nombre d'essais restants : "
+                    + Math.max(0, MAX_OTP_ATTEMPTS - user.getOtpAttempts()) + ".");
+        }
+        clearChallenge(user);
+    }
+
+    private String normalizeOtpChannel(String requested, String phone) {
+        if ("SMS".equalsIgnoreCase(requested) && phone != null && !phone.isBlank()) {
+            return "SMS";
+        }
+        return "EMAIL";
+    }
+
+    private String maskDestination(String value, String channel) {
+        if (value == null || value.isBlank()) return "canal enregistré";
+        if ("SMS".equals(channel)) {
+            String digits = value.replaceAll("\\s+", "");
+            if (digits.length() <= 4) return "••••";
+            return "••••••" + digits.substring(digits.length() - 3);
+        }
+        int at = value.indexOf('@');
+        if (at <= 1) return "***" + (at >= 0 ? value.substring(at) : "");
+        return value.substring(0, 2) + "***" + value.substring(at);
+    }
+
+    private boolean dispatchOtp(UserAccount user, String channel, String subject, String body) {
+        if ("SMS".equals(channel)) {
+            Notification sms = new Notification();
+            sms.setRecipient(user);
+            sms.setChannel("SMS");
+            sms.setCategory("SECURITY_OTP");
+            sms.setTitle("Code OTP (SMS simulé)");
+            sms.setContent("Code transmis au numéro enregistré (non affiché dans la réponse HTTP).");
+            sms.setDeliveryStatus("SIMULATED_SENT");
+            sms.setSentAt(Instant.now());
+            notificationRepository.save(sms);
+            return true;
+        }
+        return sendEmailStrict(user.getEmail(), subject, body);
+    }
+
+    private boolean sendEmailStrict(String to, String subject, String body) {
+        if (mailSender == null) return false;
         try {
             SimpleMailMessage msg = new SimpleMailMessage();
             msg.setFrom("ne-pas-repondre@medilink.ma");
@@ -525,8 +648,9 @@ public class AuthService {
             msg.setSubject(subject);
             msg.setText(body);
             mailSender.send(msg);
+            return true;
         } catch (Exception ignored) {
-            // En mode hors-ligne / test unitaire sans Mailpit, la notification reste persistee
+            return false;
         }
     }
 }

@@ -100,15 +100,22 @@ export function WorkspaceLayout({
   useEffect(() => {
     if (!user) return;
     let active = true;
-    apiRequest<NotificationDto[]>('/api/v1/notifications')
-      .then((list) => {
-        if (active) {
-          setUnreadCount(list.filter((n) => !n.readAt).length);
-        }
-      })
-      .catch(() => {});
+    const refreshUnread = () => {
+      apiRequest<NotificationDto[]>('/api/v1/notifications')
+        .then((list) => {
+          if (active) {
+            setUnreadCount(list.filter((n) => !n.readAt).length);
+          }
+        })
+        .catch(() => {});
+    };
+    refreshUnread();
+    const timer = window.setInterval(refreshUnread, 30_000);
+    window.addEventListener('focus', refreshUnread);
     return () => {
       active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshUnread);
     };
   }, [user]);
 

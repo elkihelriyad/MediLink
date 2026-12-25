@@ -28,6 +28,18 @@ public class PaymentTransaction {
     @Column(name = "amount_mad", nullable = false, precision = 10, scale = 2)
     private BigDecimal amountMad;
 
+    @Column(name = "gross_amount_mad", precision = 10, scale = 2)
+    private BigDecimal grossAmountMad;
+
+    @Column(name = "discount_amount_mad", nullable = false, precision = 10, scale = 2)
+    private BigDecimal discountAmountMad = BigDecimal.ZERO;
+
+    @Column(name = "provider_session_ref", length = 120)
+    private String providerSessionRef;
+
+    @Column(name = "late_payment_refund_required", nullable = false)
+    private boolean latePaymentRefundRequired = false;
+
     @Column(name = "refunded_amount_mad", nullable = false, precision = 10, scale = 2)
     private BigDecimal refundedAmountMad = BigDecimal.ZERO;
 
@@ -72,6 +84,14 @@ public class PaymentTransaction {
     public void setClinic(Clinic clinic) { this.clinic = clinic; }
     public BigDecimal getAmountMad() { return amountMad; }
     public void setAmountMad(BigDecimal amountMad) { this.amountMad = amountMad; }
+    public BigDecimal getGrossAmountMad() { return grossAmountMad; }
+    public void setGrossAmountMad(BigDecimal grossAmountMad) { this.grossAmountMad = grossAmountMad; }
+    public BigDecimal getDiscountAmountMad() { return discountAmountMad; }
+    public void setDiscountAmountMad(BigDecimal discountAmountMad) { this.discountAmountMad = discountAmountMad; }
+    public String getProviderSessionRef() { return providerSessionRef; }
+    public void setProviderSessionRef(String providerSessionRef) { this.providerSessionRef = providerSessionRef; }
+    public boolean isLatePaymentRefundRequired() { return latePaymentRefundRequired; }
+    public void setLatePaymentRefundRequired(boolean latePaymentRefundRequired) { this.latePaymentRefundRequired = latePaymentRefundRequired; }
     public BigDecimal getRefundedAmountMad() { return refundedAmountMad; }
     public void setRefundedAmountMad(BigDecimal refundedAmountMad) { this.refundedAmountMad = refundedAmountMad; }
     public String getCurrency() { return currency; }

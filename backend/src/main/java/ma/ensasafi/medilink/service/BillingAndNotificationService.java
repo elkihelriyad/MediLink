@@ -9,17 +9,23 @@ import ma.ensasafi.medilink.domain.enums.AppointmentStatus;
 import ma.ensasafi.medilink.domain.enums.PaymentStatus;
 import ma.ensasafi.medilink.domain.enums.SystemRole;
 import ma.ensasafi.medilink.domain.repository.*;
+import ma.ensasafi.medilink.payment.PaymentGatewayProvider;
 import ma.ensasafi.medilink.security.AuthenticatedUser;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.*;
 
 @Service
@@ -53,6 +59,8 @@ public class BillingAndNotificationService {
     private final PdfGeneratorService pdfGeneratorService;
     private final JdbcTemplate jdbcTemplate;
     private final AuditService auditService;
+    private final PaymentGatewayProvider paymentGatewayProvider;
+    private final JavaMailSender mailSender;
 
     public BillingAndNotificationService(
             PaymentTransactionRepository paymentRepository,
@@ -62,7 +70,9 @@ public class BillingAndNotificationService {
             ClinicRepository clinicRepository,
             PdfGeneratorService pdfGeneratorService,
             JdbcTemplate jdbcTemplate,
-            AuditService auditService) {
+            AuditService auditService,
+            PaymentGatewayProvider paymentGatewayProvider,
+            Optional<JavaMailSender> mailSender) {
         this.paymentRepository = paymentRepository;
         this.appointmentRepository = appointmentRepository;
         this.notificationRepository = notificationRepository;
@@ -71,6 +81,39 @@ public class BillingAndNotificationService {
         this.pdfGeneratorService = pdfGeneratorService;
         this.jdbcTemplate = jdbcTemplate;
         this.auditService = auditService;
+        this.paymentGatewayProvider = paymentGatewayProvider;
+        this.mailSender = mailSender.orElse(null);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> getPaymentQuote(AuthenticatedUser actor, UUID appointmentId) {
+        Appointment appt = appointmentRepository.findById(appointmentId)
+                .orElseThrow(() -> ApiException.notFound("Rendez-vous introuvable."));
+        boolean isOwnerPatient = appt.getPatient().getId().equals(actor.userId());
+        boolean isClinicStaff = (actor.primaryRole() == SystemRole.SECRETARY || actor.primaryRole() == SystemRole.CLINIC_ADMIN)
+                && actor.hasAccessToClinic(appt.getClinic().getId());
+        if (!isOwnerPatient && !isClinicStaff) {
+            throw ApiException.forbidden("Vous n'êtes pas autorisé à consulter ce devis.");
+        }
+        BigDecimal gross = appt.getFeeMad();
+        BigDecimal net = calculateNetPayableMad(appt);
+        BigDecimal discount = gross.subtract(net).max(BigDecimal.ZERO);
+        BigDecimal rate = (appt.getInsuranceDeclared() != null && !appt.getInsuranceDeclared().isBlank()
+                && appt.getMedicalAct() != null)
+                ? appt.getMedicalAct().getInsuranceConventionRate()
+                : BigDecimal.ZERO;
+
+        Map<String, Object> quote = new LinkedHashMap<>();
+        quote.put("appointmentId", appt.getId());
+        quote.put("grossAmountMad", gross);
+        quote.put("discountAmountMad", discount);
+        quote.put("netAmountMad", net);
+        quote.put("insuranceConventionRate", rate);
+        quote.put("insuranceDeclared", appt.getInsuranceDeclared());
+        quote.put("currency", "MAD");
+        quote.put("lockExpiresAt", appt.getLockExpiresAt());
+        quote.put("status", appt.getStatus().name());
+        return quote;
     }
 
     @Transactional
@@ -84,10 +127,17 @@ public class BillingAndNotificationService {
                     "Environnement de démonstration : ne saisissez aucun numéro de carte bancaire complet.");
         }
 
-        // Idempotence stricte (Phase 8 / Section 19)
+        // Idempotence stricte avec controle du titulaire avant reutilisation (Phase 8 / P1)
         Optional<PaymentTransaction> existing = paymentRepository.findByIdempotencyKey(req.idempotencyKey().trim());
         if (existing.isPresent()) {
-            return toTransactionDto(existing.get());
+            PaymentTransaction prev = existing.get();
+            boolean prevOwner = prev.getPatient().getId().equals(actor.userId());
+            boolean prevStaff = (actor.primaryRole() == SystemRole.SECRETARY || actor.primaryRole() == SystemRole.CLINIC_ADMIN)
+                    && actor.hasAccessToClinic(prev.getClinic().getId());
+            if (!prevOwner && !prevStaff) {
+                throw ApiException.forbidden("Clé d'idempotence appartenant à un autre titulaire.");
+            }
+            return toTransactionDto(prev);
         }
 
         Appointment appt = appointmentRepository.findById(req.appointmentId())
@@ -113,22 +163,41 @@ public class BillingAndNotificationService {
             throw ApiException.conflict("APPOINTMENT_NOT_PAYABLE", "Ce rendez-vous n'est plus éligible au paiement.");
         }
 
-        // Calcul tarifaire avec convention / tiers payant declaratif (E2)
+        // Calcul tarifaire autoritaire cote serveur avec convention / tiers payant declaratif (E2 / P1)
+        BigDecimal gross = appt.getFeeMad();
         BigDecimal payable = calculateNetPayableMad(appt);
+        BigDecimal discount = gross.subtract(payable).max(BigDecimal.ZERO);
+
+        String last4 = req.maskedTestLast4() != null && req.maskedTestLast4().matches("\\d{4}")
+                ? req.maskedTestLast4() : "4242";
+        String scenario = req.simulationScenario().toUpperCase();
+
+        PaymentGatewayProvider.GatewayChargeResult gatewayResult = paymentGatewayProvider.charge(
+                new PaymentGatewayProvider.GatewayChargeRequest(
+                        payable,
+                        "MAD",
+                        scenario,
+                        last4,
+                        req.holderDisplayName(),
+                        req.idempotencyKey().trim()
+                )
+        );
 
         PaymentTransaction tx = new PaymentTransaction();
         tx.setAppointment(appt);
         tx.setPatient(appt.getPatient());
         tx.setClinic(appt.getClinic());
+        tx.setGrossAmountMad(gross);
+        tx.setDiscountAmountMad(discount);
         tx.setAmountMad(payable);
         tx.setCurrency("MAD");
-        tx.setPaymentMethod(isClinicStaff ? "DESK_SIMULATED" : "SIMULATED_CARD");
-        tx.setSimulationScenario(req.simulationScenario().toUpperCase());
-        tx.setCardLast4Masked(req.maskedTestLast4() != null && req.maskedTestLast4().matches("\\d{4}")
-                ? req.maskedTestLast4() : "4242");
+        tx.setProviderSessionRef(gatewayResult.providerSessionRef());
+        tx.setPaymentMethod(isClinicStaff ? "DESK_SIMULATED" : paymentGatewayProvider.providerCode());
+        tx.setSimulationScenario(scenario);
+        tx.setCardLast4Masked(last4);
         tx.setIdempotencyKey(req.idempotencyKey().trim());
 
-        if ("APPROVE".equalsIgnoreCase(req.simulationScenario())) {
+        if (gatewayResult.approved()) {
             String invoiceNumber = nextSequentialInvoiceNumber(appt.getClinic());
             tx.setStatus(PaymentStatus.PAID);
             tx.setInvoiceNumber(invoiceNumber);
@@ -140,12 +209,9 @@ public class BillingAndNotificationService {
             appointmentRepository.save(appt);
 
             dispatchConfirmationNotifications(appt, invoiceNumber, payable);
-        } else if ("INSUFFICIENT_FUNDS".equalsIgnoreCase(req.simulationScenario())) {
-            tx.setStatus(PaymentStatus.FAILED);
-            tx.setFailureReason("Simulation d'échec : provision insuffisante signalée par l'émetteur.");
         } else {
             tx.setStatus(PaymentStatus.FAILED);
-            tx.setFailureReason("Simulation d'échec : délai réseau dépassé auprès du prestataire simulé.");
+            tx.setFailureReason(gatewayResult.failureReason());
         }
 
         paymentRepository.saveAndFlush(tx);
@@ -305,34 +371,95 @@ public class BillingAndNotificationService {
     @Scheduled(fixedDelay = 300_000)
     @Transactional
     public void dispatchScheduledReminders() {
-        // Rappels J-2, J-1, H-2 sur les rendez-vous confirmes a venir (E4)
-        LocalDateTime now = LocalDateTime.now();
+        // Rappels J-2 (48h), J-1 (24h), H-2 (2h) sur les rendez-vous confirmes (E4 / P1)
+        LocalDateTime nowServer = LocalDateTime.now();
         List<Appointment> upcoming = appointmentRepository.findByStartTimeBetweenOrderByStartTimeAsc(
-                now.plusHours(1), now.plusDays(2).plusHours(1));
+                nowServer.minusHours(1), nowServer.plusDays(2).plusHours(2));
         for (Appointment appt : upcoming) {
             if (appt.getStatus() != AppointmentStatus.CONFIRMED || appt.isPatientConfirmedAttendance()) {
                 continue;
             }
-            sendTemplatedReminderForAppointment(appt);
+            ZoneId zone = ZoneId.of(appt.getTimezoneId());
+            ZonedDateTime nowInClinic = ZonedDateTime.now(zone);
+            ZonedDateTime startInClinic = appt.getStartTime().atZone(zone);
+            long minutesUntil = Duration.between(nowInClinic, startInClinic).toMinutes();
+            if (minutesUntil <= 0) {
+                continue;
+            }
+            String milestone = resolveReminderMilestone(minutesUntil);
+            if (milestone != null) {
+                sendTemplatedReminderForAppointment(appt, milestone);
+            }
         }
     }
 
-    @Transactional
-    public Map<String, Object> triggerManualReminder(UUID appointmentId) {
-        Appointment appt = appointmentRepository.findById(appointmentId)
-                .orElseThrow(() -> ApiException.notFound("Rendez-vous introuvable."));
-        sendTemplatedReminderForAppointment(appt);
-        return Map.of("dispatched", true, "confirmToken", appt.getAttendanceConfirmToken());
+    private String resolveReminderMilestone(long minutesUntil) {
+        // Fenetres alignees sur J-2 (~48h), J-1 (~24h) et H-2 (~2h)
+        if (minutesUntil <= 150) return "H-2";
+        if (minutesUntil <= 25 * 60 && minutesUntil >= 22 * 60) return "J-1";
+        if (minutesUntil <= 49 * 60 && minutesUntil >= 46 * 60) return "J-2";
+        return null;
     }
 
-    private void sendTemplatedReminderForAppointment(Appointment appt) {
+    @Transactional
+    public Map<String, Object> triggerManualReminder(AuthenticatedUser actor, UUID appointmentId) {
+        Appointment appt = appointmentRepository.findById(appointmentId)
+                .orElseThrow(() -> ApiException.notFound("Rendez-vous introuvable."));
+        boolean isOwner = actor != null && appt.getPatient().getId().equals(actor.userId());
+        boolean isStaff = actor != null
+                && (actor.primaryRole() == SystemRole.SECRETARY
+                    || actor.primaryRole() == SystemRole.DOCTOR
+                    || actor.primaryRole() == SystemRole.CLINIC_ADMIN
+                    || actor.primaryRole() == SystemRole.SUPER_ADMIN)
+                && actor.hasAccessToClinic(appt.getClinic().getId());
+        if (!isOwner && !isStaff) {
+            throw ApiException.forbidden("Vous n'êtes pas autorisé à relancer ce rendez-vous.");
+        }
+        if (appt.getStatus() != AppointmentStatus.CONFIRMED) {
+            throw ApiException.conflict("APPOINTMENT_NOT_CONFIRMED", "Seul un rendez-vous confirmé peut recevoir un rappel.");
+        }
+        List<String> channels = sendTemplatedReminderForAppointment(appt, "MANUAL");
+        // Ne renvoie JAMAIS le lien prive confirmToken du patient dans la reponse (A4)
+        return Map.of("dispatched", true, "channels", channels);
+    }
+
+    private List<String> sendTemplatedReminderForAppointment(Appointment appt, String milestone) {
         UserAccount p = appt.getPatient();
         String lang = p.getPreferredLanguage() != null ? p.getPreferredLanguage() : "fr";
         String confirmUrl = "/confirmer-presence/" + appt.getAttendanceConfirmToken();
+        List<String> dispatchedChannels = new ArrayList<>();
+
+        if (p.isNotifyWeb()) {
+            deliverReminderChannel(appt, p, milestone, "WEB", lang, confirmUrl, dispatchedChannels);
+        }
+        if (p.isNotifySms()) {
+            deliverReminderChannel(appt, p, milestone, "SMS", lang, confirmUrl, dispatchedChannels);
+        }
+        if (p.isNotifyEmail()) {
+            deliverReminderChannel(appt, p, milestone, "EMAIL", lang, confirmUrl, dispatchedChannels);
+        }
+        return dispatchedChannels;
+    }
+
+    private void deliverReminderChannel(
+            Appointment appt,
+            UserAccount p,
+            String milestone,
+            String channel,
+            String lang,
+            String confirmUrl,
+            List<String> dispatchedChannels) {
+        String idemKey = appt.getId() + ":v" + appt.getScheduleVersion() + ":" + milestone + ":" + channel;
+        Optional<Notification> existingOpt = notificationRepository.findByIdempotencyKey(idemKey);
+        if (existingOpt.isPresent() && !"FAILED".equals(existingOpt.get().getDeliveryStatus())) {
+            return; // Un seul envoi par (rdv, version, echeance, canal)
+        }
 
         NotificationTemplate tpl = templateRepository
                 .findFirstByClinicIdAndTemplateCodeAndChannelAndLanguage(
-                        appt.getClinic().getId(), "APPOINTMENT_REMINDER", "EMAIL", lang)
+                        appt.getClinic().getId(), "APPOINTMENT_REMINDER", channel, lang)
+                .or(() -> templateRepository.findFirstByClinicIsNullAndTemplateCodeAndChannelAndLanguage(
+                        "APPOINTMENT_REMINDER", channel, lang))
                 .or(() -> templateRepository.findFirstByClinicIsNullAndTemplateCodeAndChannelAndLanguage(
                         "APPOINTMENT_REMINDER", "EMAIL", lang))
                 .orElse(null);
@@ -347,30 +474,54 @@ public class BillingAndNotificationService {
                 .replace("{{mode}}", appt.getMode().name())
                 .replace("{{confirmUrl}}", confirmUrl);
 
-        if (p.isNotifyWeb()) {
-            Notification web = new Notification();
-            web.setRecipient(p);
-            web.setClinic(appt.getClinic());
-            web.setAppointment(appt);
-            web.setChannel("WEB");
-            web.setCategory("REMINDER");
-            web.setTitle("Rappel de consultation — Confirmation en un clic");
-            web.setContent(rendered);
-            web.setActionUrl(confirmUrl);
-            notificationRepository.save(web);
+        String subject = (tpl != null && tpl.getSubjectTemplate() != null && !tpl.getSubjectTemplate().isBlank())
+                ? tpl.getSubjectTemplate()
+                : "Rappel de consultation (" + milestone + ") — " + appt.getClinic().getName();
+
+        Notification n = existingOpt.orElseGet(Notification::new);
+        n.setRecipient(p);
+        n.setClinic(appt.getClinic());
+        n.setAppointment(appt);
+        n.setChannel(channel);
+        n.setCategory("REMINDER");
+        n.setReminderMilestone(milestone);
+        n.setScheduleVersion(appt.getScheduleVersion());
+        n.setIdempotencyKey(idemKey);
+        n.setTitle(subject);
+        n.setContent(rendered);
+        n.setActionUrl(confirmUrl);
+
+        if ("EMAIL".equals(channel)) {
+            if (mailSender == null) {
+                n.setDeliveryStatus("QUEUED");
+                n.setLastError("Serveur SMTP non configuré");
+            } else {
+                try {
+                    SimpleMailMessage mail = new SimpleMailMessage();
+                    mail.setFrom("ne-pas-repondre@medilink.ma");
+                    mail.setTo(p.getEmail());
+                    mail.setSubject(subject);
+                    mail.setText(rendered);
+                    mailSender.send(mail);
+                    n.setDeliveryStatus("SENT");
+                    n.setSentAt(Instant.now());
+                    n.setLastError(null);
+                    dispatchedChannels.add("EMAIL");
+                } catch (Exception ex) {
+                    n.setDeliveryStatus("FAILED");
+                    n.setLastError(ex.getMessage());
+                }
+            }
+        } else if ("SMS".equals(channel)) {
+            n.setDeliveryStatus("SIMULATED_SENT");
+            n.setSentAt(Instant.now());
+            dispatchedChannels.add("SMS");
+        } else {
+            n.setDeliveryStatus("SENT");
+            n.setSentAt(Instant.now());
+            dispatchedChannels.add("WEB");
         }
-        if (p.isNotifySms()) {
-            Notification sms = new Notification();
-            sms.setRecipient(p);
-            sms.setClinic(appt.getClinic());
-            sms.setAppointment(appt);
-            sms.setChannel("SMS");
-            sms.setCategory("REMINDER");
-            sms.setTitle("SMS simulé — Rappel RDV");
-            sms.setContent(rendered);
-            sms.setActionUrl(confirmUrl);
-            notificationRepository.save(sms);
-        }
+        notificationRepository.save(n);
     }
 
     public String nextSequentialInvoiceNumber(Clinic clinic) {
@@ -424,6 +575,10 @@ public class BillingAndNotificationService {
         m.put("doctorName", "Dr " + tx.getAppointment().getDoctor().getUser().getFullName());
         m.put("clinicName", tx.getClinic().getName());
         m.put("amountMad", tx.getAmountMad());
+        m.put("grossAmountMad", tx.getGrossAmountMad() != null ? tx.getGrossAmountMad() : tx.getAmountMad());
+        m.put("discountAmountMad", tx.getDiscountAmountMad());
+        m.put("providerSessionRef", tx.getProviderSessionRef());
+        m.put("latePaymentRefundRequired", tx.isLatePaymentRefundRequired());
         m.put("refundedAmountMad", tx.getRefundedAmountMad());
         m.put("currency", tx.getCurrency());
         m.put("paymentMethod", tx.getPaymentMethod());
