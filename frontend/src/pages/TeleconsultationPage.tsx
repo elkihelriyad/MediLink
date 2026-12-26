@@ -179,7 +179,7 @@ export function TeleconsultationPage() {
       // Listen for explicit doctor admission without transmitting media
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(
-        `${proto}//${window.location.host}/ws/teleconsultation?scope=waiting&appointmentId=${appointmentId}&token=${encodeURIComponent(
+        `${proto}//${(import.meta as any).env?.VITE_WS_HOST || window.location.host}/ws/teleconsultation?scope=waiting&appointmentId=${appointmentId}&token=${encodeURIComponent(
           accessToken || ''
         )}`
       );
@@ -317,7 +317,7 @@ export function TeleconsultationPage() {
     const authParam = guestToken
       ? `guestToken=${encodeURIComponent(guestToken)}`
       : `token=${encodeURIComponent(accessToken || '')}`;
-    const wsUrl = `${proto}//${window.location.host}/ws/teleconsultation?appointmentId=${appointmentId}&${authParam}`;
+    const wsUrl = `${proto}//${(import.meta as any).env?.VITE_WS_HOST || window.location.host}/ws/teleconsultation?appointmentId=${appointmentId}&${authParam}`;
 
     createPeerConnection();
     const ws = new WebSocket(wsUrl);

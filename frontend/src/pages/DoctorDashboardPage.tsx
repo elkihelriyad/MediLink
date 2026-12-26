@@ -61,7 +61,7 @@ export function DoctorDashboardPage() {
     if (!token) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(
-      `${proto}//${window.location.host}/ws/teleconsultation?scope=doctor-queue&token=${encodeURIComponent(token)}`
+      `${proto}//${(import.meta as any).env?.VITE_WS_HOST || window.location.host}/ws/teleconsultation?scope=doctor-queue&token=${encodeURIComponent(token)}`
     );
     ws.onmessage = (evt) => {
       try {
