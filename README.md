@@ -8,7 +8,7 @@ Plateforme de télémédecine pour les patients, les praticiens et les cliniques
 
 <div align="center">
 
-[![Voir la démo](https://img.shields.io/badge/Voir_la_d%C3%A9mo-184EC1?style=for-the-badge)](#démo-locale) · [Documentation](#documentation)
+[![Voir la démo](https://img.shields.io/badge/Voir_la_d%C3%A9mo-184EC1?style=for-the-badge)](https://medi-link-ruddy.vercel.app) · [Documentation](#documentation)
 
 </div>
 
